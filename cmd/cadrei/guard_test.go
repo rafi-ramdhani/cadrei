@@ -549,6 +549,43 @@ func TestTheGuardClosesOlderGaps(t *testing.T) {
 		{`echo 'tmux send-keys -t x 1' | python3`, ruleTyping},
 		{`printf 'cadrei answer 7f3 yes' | ruby -e 'system(STDIN.read)'`, ruleAnswer},
 		{"cat <<'EOF' | perl -e 'system(<STDIN>)'\ntmux send-keys -t x 1\nEOF", ruleTyping},
+		// Review of PR 60. Other programs that run what they read.
+		{`echo 'tmux send-keys -t x 1' | at now`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | pwsh -Command -`, ruleTyping},
+		{`echo 'x: ; tmux send-keys -t x 1' | make -f -`, ruleTyping},
+		{`echo '!tmux send-keys -t x 1' | sqlite3`, ruleTyping},
+		{`echo 'run(` + "`tmux send-keys -t x 1`" + `)' | julia`, ruleTyping},
+		{`echo 'spawn tmux send-keys -t x 1' | expect -`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | swift -`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | tee >(sh)`, ruleTyping},
+		{`echo 'cadrei answer 7f3 yes' | tee >(sh) > /dev/null`, ruleAnswer},
+		// F4: past an unread program word and tmux's flags, a full tmux
+		// command makes the arguments tmux's, read by the whole rule.
+		{`$a$b -Ldefault send-keys -t x 1`, ruleTyping},
+		{`$a$b -S/tmp/s send-keys -t x 1`, ruleTyping},
+		{`$a$b has-session -t x \; send-keys -t x 1 Enter`, ruleTyping},
+		{`$a$b list-sessions \; kill-server`, ruleTyping},
+		{`$a$b -f /tmp/evil.conf list-sessions`, ruleTyping},
+		// F5: eval reads what a pipe feeds the group it's in.
+		{`echo 'tmux send-keys -t x 1' | while read -r l; do eval "$l"; done`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | { read -r l; eval "$l"; }`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | eval "$(cat)"`, ruleTyping},
+		// A command held in a variable and run from it: code that holds
+		// an expansion is read with the line around it.
+		{`l='tmux send-keys -t x 1'; eval "$l"`, ruleTyping},
+		{`l='cadrei answer 7f3 yes'; eval "$l"`, ruleAnswer},
+		{`l='cadrei uninstall'; eval $l`, ruleRemoval},
+		{`l=$(echo 'tmux send-keys -t x 1'); eval "$l"`, ruleTyping},
+		{`l='tmux send-keys -t x 1'; sh -c "$l"`, ruleTyping},
+		{`l='tmux send-keys -t x 1'; bash -c "$l"`, ruleTyping},
+		{`l='cadrei answer 7f3 yes'; sh -c "$l"`, ruleAnswer},
+		{`l='tmux send-keys -t x 1'; env -S "$l"`, ruleTyping},
+		{`l='tmux send-keys -t x 1'; echo "$l" | sh`, ruleTyping},
+		{`l='tmux send-keys -t x 1'; sh <<< "$l"`, ruleTyping},
+		{`l='tmux send-keys -t x 1'; find . -maxdepth 0 -exec sh -c "$l" \;`, ruleTyping},
+		{`l='tmux send-keys -t x 1'; echo x | xargs sh -c "$l"`, ruleTyping},
+		{`l='tmux send-keys -t x 1'; trap "$l" EXIT`, ruleTyping},
+		{`l='cadrei answer 7f3 yes'; trap "$l" EXIT`, ruleAnswer},
 	} {
 		if rule, _ := memberRule(tc.command); rule != tc.rule {
 			t.Errorf("M %q: %q, want %q", tc.command, rule, tc.rule)
@@ -575,6 +612,25 @@ func TestTheGuardClosesOlderGaps(t *testing.T) {
 		`rg -n 'cadrei answer' docs | python3 -c "import sys; print(len(sys.stdin.read()))"`,
 		`echo 'see tmux send-keys in the guide' | perl -pe 's/see/read/'`,
 		`curl -s --output-dir /tmp/dl -O https://example.com/notes.md`,
+		// Review of PR 60, F1: one word alone, in text an interpreter
+		// reads, is no command.
+		`echo '{"answer": 42}' | python3 -m json.tool`,
+		`echo 'the answer is 42' | python3 -c "import sys; print(sys.stdin.read().upper())"`,
+		`echo 'question,answer' | awk -F, '{print $2}'`,
+		"cat <<'EOF' | python3 -c \"import sys, json; print(json.load(sys.stdin))\"\n{\"answer\": 1}\nEOF",
+		`echo "restore complete" | awk '{print toupper($0)}'`,
+		`echo "restore" | node cli.js`,
+		`echo "compact view" | awk '{print $1}'`,
+		`echo "git hook installed" | ruby -ne 'puts $_.upcase'`,
+		// F2: nor is one on a line with a group or a function.
+		`for d in a b; do echo "restore $d"; done | awk '{print $2}'`,
+		`ls | while read f; do echo "$f"; done; node cli.js restore`,
+		`{ echo "## restore"; cat notes.md; } | python3 -c "import sys; print(sys.stdin.read())"`,
+		`cat list.txt | while read f; do python3 tools/check.py "$f"; done # restore`,
+		// Code with a variable in it, on a line that names no command.
+		`cmd="go test ./..."; sh -c "$cmd"`, `sh -c 'echo "$HOME"' && git commit -m "restore the hook"`,
+		`msg="the answer"; eval "echo $msg"`, `trap 'rm -f "$tmp"' EXIT; echo restore`,
+		`"$NPM" run send-keys`, `$NPM run send-keys`, `"$TMUX_BIN" list-sessions`,
 	} {
 		if rule, _ := memberRule(c); rule != "" {
 			t.Errorf("M refused (%s): %q", rule, c)
