@@ -968,6 +968,46 @@ check "and is refused the second time" bash -c "cadrei restore '$A' 2>&1 | flat 
 git -C "$C" reset -q --hard HEAD~1
 git -C "$C" remote remove origin
 
+echo "the memory at a session's end (0.2.3)"
+# The crew keeps its orchestrator's memory, the user was told (the first
+# open), and it's committed (the second). The backup is a bare repo here.
+mem_base=$(git -C "$C" rev-parse HEAD)
+mkdir -p "$C/.memory" && printf 'The user is a developer.\n' > "$C/.memory/user_role.md"
+cadrei </dev/null >/dev/null && cadrei </dev/null >/dev/null
+git init -q --bare "$T/mem.git"
+git -C "$C" remote add origin "$T/mem.git"
+git -C "$C" push -q -u origin main
+check "the orchestrator's settings run the end hook" grep -q 'hook end 2>/dev/null; exit 0' "$C/.claude/build/orchestrator-settings.json"
+# session_end runs the hook as Claude Code does, in the crew's folder.
+session_end() { (cd "$C" && printf '%s\n' '{"hook_event_name":"SessionEnd","reason":"other"}' | CADREI_HOME="$C" CADREI_ORCHESTRATOR=1 "$@" cadrei hook end 2>&1); }
+# committed <note>: the hook's worker is on its own, so wait for its commit.
+committed() { for _ in $(seq 100); do git -C "$C" show --name-only --format= HEAD | grep -qx ".memory/$1" && return 0; sleep 0.1; done; return 1; }
+backed_up() { for _ in $(seq 100); do [ "$(git -C "$T/mem.git" rev-parse main)" = "$(git -C "$C" rev-parse main)" ] && return 0; sleep 0.1; done; return 1; }
+printf 'A note from the end of the day.\n' > "$C/.memory/late.md"
+out=$(session_end env)
+check "the end hook says nothing" test -z "$out"
+check "its worker commits the memory, alone" committed late.md
+check "as the memory's commit" bash -c "git -C '$C' log -1 --format=%s | grep -qx \"Update the orchestrator's memory\""
+check "and pushes the crew to its backup, through the pre-push check" backed_up
+printf 'A member wrote this.\n' > "$C/.memory/member.md"
+out=$(session_end env CADREI_MEMBER=demo-dev-app-engineer)
+check "in a member the hook does nothing" bash -c "sleep 1; test -z '$out' && ! git -C '$C' show --name-only --format= HEAD | grep -q member.md"
+rm "$C/.memory/member.md"
+# A push the pre-push check holds back: nothing reaches the backup, and
+# nothing is said. The commit stays for the next start to name.
+mkdir -p "$C/teams/ops"
+printf 'ANTHROPIC_API_KEY=%s\n' "$(fake_key)" > "$C/teams/ops/.env"
+git -C "$C" add -f teams && git -C "$C" commit -qm "ops notes"
+mem_backup=$(git -C "$T/mem.git" rev-parse main)
+printf 'Held back.\n' > "$C/.memory/held.md"
+out=$(session_end env)
+check "a held push: the note is still committed" committed held.md
+check "and nothing is pushed or said" bash -c "sleep 2; test -z '$out' && test \"\$(git -C '$T/mem.git' rev-parse main)\" = '$mem_backup'"
+check "the next snapshot names what isn't pushed" bash -c "CADREI_HOME='$C' CADREI_ORCHESTRATOR=1 cadrei hook snapshot </dev/null | grep -q '2 commits not pushed'"
+git -C "$C" reset -q --hard "$mem_base"
+git -C "$C" remote remove origin
+rm -rf "$C/.memory" "$C/teams/ops"
+
 echo "uninstall"
 cd "$T"
 check "members cannot uninstall" bash -c "CADREI_MEMBER=x cadrei uninstall --yes 2>&1 | flat | grep -q 'team members can.t'"
