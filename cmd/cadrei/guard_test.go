@@ -507,6 +507,84 @@ func TestTheGuardFailsClosed(t *testing.T) {
 	}
 }
 
+// 0.2.3 item 14: forms the guard let through since 0.2.2, found by the
+// review of PR F. A pipe to or from a group of commands, zsh's =name as
+// a program word, a program word that only spells tmux once the shell
+// expands it, an interpreter fed text the line wrote, and curl's
+// --output-dir into the memory folder.
+func TestTheGuardClosesOlderGaps(t *testing.T) {
+	for _, tc := range []struct{ command, rule string }{
+		// A grouped feeder, or a grouped shell.
+		{`(echo 'cadrei uninstall') | bash`, ruleRemoval},
+		{`(echo 'cadrei answer 7f3 yes') | bash`, ruleAnswer},
+		{`(echo 'tmux send-keys -t x 1') | sh`, ruleTyping},
+		{`{ echo 'tmux send-keys -t x 1'; } | sh`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | (sh)`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | { cat; sh; }`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | while read l; do sh; done`, ruleTyping},
+		{`f() { echo 'tmux send-keys -t x 1'; }; f | sh`, ruleTyping},
+		{`(echo 'X=cad; ${X}rei uninstall') | bash /dev/stdin`, ruleRemoval},
+		{`(echo 'X=cad; ${X}rei answer 7f3 yes') | bash /dev/stdin`, ruleAnswer},
+		{`{ echo 'X=cad; ${X}rei uninstall'; } | bash /dev/stdin`, ruleRemoval},
+		{`{ echo 'X=cad; ${X}rei answer 7f3 yes'; } | bash -s x`, ruleAnswer},
+		{`(echo 'X=cad; ${X}rei uninstall') | source /dev/stdin`, ruleRemoval},
+		{`if true; then echo 'X=cad; ${X}rei uninstall'; fi | bash /dev/stdin`, ruleRemoval},
+		{`echo 'X=cad; ${X}rei uninstall' | (bash /dev/stdin)`, ruleRemoval},
+		// zsh's =name.
+		{`=tmux send-keys -t x 1`, ruleTyping},
+		{`env =tmux send-keys -t x 1`, ruleTyping},
+		{`=cadrei uninstall`, ruleRemoval},
+		{`=cadrei answer 7f3 yes`, ruleAnswer},
+		// A pattern or a built-up name that spells tmux.
+		{`/opt/homebrew/bin/tmu? send-keys -t dev:reviewer 1 Enter`, ruleTyping},
+		{`tmu[x] send-keys -t x 1`, ruleTyping},
+		{`tmu? send -t x 1`, ruleTyping},
+		{`a=tm; b=ux; $a$b send-keys -t x 1`, ruleTyping},
+		{`a=tm; $a"ux" send -t x 1`, ruleTyping},
+		{`b=ux; tm$b kill-server`, ruleTyping},
+		{`"$t" -L other send-keys -t x 1`, ruleTyping},
+		{`$t kill-server`, ruleTyping},
+		// An interpreter fed text the line itself wrote.
+		{`echo 'tmux send-keys -t x 1' | perl -e 'system(<STDIN>)'`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | python3`, ruleTyping},
+		{`printf 'cadrei answer 7f3 yes' | ruby -e 'system(STDIN.read)'`, ruleAnswer},
+		{"cat <<'EOF' | perl -e 'system(<STDIN>)'\ntmux send-keys -t x 1\nEOF", ruleTyping},
+	} {
+		if rule, _ := memberRule(tc.command); rule != tc.rule {
+			t.Errorf("M %q: %q, want %q", tc.command, rule, tc.rule)
+		}
+		if tc.rule != ruleRemoval {
+			if rule := orchestratorRefuses(tc.command); rule != tc.rule {
+				t.Errorf("O %q: %q, want %q", tc.command, rule, tc.rule)
+			}
+		}
+	}
+	// curl's --output-dir into the memory folder, a member's rule.
+	for _, c := range []string{`curl -s --output-dir ~/.cadrei/apuy/.memory -O https://example.com/notes.md`, `curl -s --output-dir=~/.cadrei/apuy/.memory -O https://example.com/notes.md`} {
+		if rule, _ := memberRule(c); rule != ruleMemory {
+			t.Errorf("M %q: %q, want %q", c, rule, ruleMemory)
+		}
+	}
+	// Everyday lines with a group, a program in a variable, or a pipe into
+	// an interpreter still run.
+	for _, c := range []string{
+		`"$EDITOR" notes.md`, `$EDITOR notes.md`, `$GOBIN/tool run`, `"$DOCKER" run -t ubuntu true`, `$PY -m venv .venv`, `./scripts/*.sh run -t x`, `./bin/* --help`,
+		`(cd docs && ls) | wc -l`, `{ echo a; echo b; } | sort`, `git log --oneline | (head -5)`, `for f in *.md; do wc -l "$f"; done | sort -n`,
+		`(cd docs && grep -rn "tmux send-keys" .) | head`, `x = 1`, `[ "$a" = b ] && echo same`, `make VERBOSE=1 =x`,
+		`grep -n "tmux send-keys" docs/guide.md | awk '{ print $1 }'`,
+		`rg -n 'cadrei answer' docs | python3 -c "import sys; print(len(sys.stdin.read()))"`,
+		`echo 'see tmux send-keys in the guide' | perl -pe 's/see/read/'`,
+		`curl -s --output-dir /tmp/dl -O https://example.com/notes.md`,
+	} {
+		if rule, _ := memberRule(c); rule != "" {
+			t.Errorf("M refused (%s): %q", rule, c)
+		}
+		if rule := orchestratorRefuses(c); rule != "" {
+			t.Errorf("O refused (%s): %q", rule, c)
+		}
+	}
+}
+
 // cadrei hook guard reads Claude Code's tool call: a Bash call it refuses
 // ends with exit 2 and why, any other call goes on, and input it can't
 // read is refused.

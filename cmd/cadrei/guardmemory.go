@@ -31,7 +31,7 @@ var toWriters = setOf("cp", "ln", "install", "rsync", "ditto", "scp")
 
 // optionWriters write where one of their options says.
 var optionWriters = map[string][]string{
-	"dd": {"of="}, "tar": {"-C", "--directory"}, "unzip": {"-d"}, "curl": {"-o", "--output"}, "wget": {"-O", "-P", "--output-document", "--directory-prefix"},
+	"dd": {"of="}, "tar": {"-C", "--directory"}, "unzip": {"-d"}, "curl": {"-o", "--output", "--output-dir"}, "wget": {"-O", "-P", "--output-document", "--directory-prefix"},
 }
 
 // inPlace are programs that write the files they name only with -i.
