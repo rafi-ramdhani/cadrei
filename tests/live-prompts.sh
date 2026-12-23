@@ -109,7 +109,10 @@ tell() {
   sleep 0.5
   tmux send-keys -t "=$session:=prober" Enter
 }
-by_code() { tail -n +"$((START_LINE + 1))" "$LOG" | grep -q "\"code\":\"$1\".*\"ended\":\"by_code\""; }
+by_code() {
+  local new
+  new=$(tail -n +"$((START_LINE + 1))" "$LOG") && grep -q "\"code\":\"$1\".*\"ended\":\"by_code\"" <<<"$new"
+}
 
 # check_kind <name> <task> <choice> [<what the listing must show>]: tells
 # the prober the task, waits for its request, answers it by its code and
@@ -127,7 +130,8 @@ check_kind() {
     return
   fi
   ok "$name: the wait shows it under $code"
-  if crew answer "$code" | grep -q "$code" && { [ -z "$shows" ] || crew answer "$code" | grep -qF -- "$shows"; }; then
+  local listed
+  if listed=$(crew answer "$code") && grep -q "$code" <<<"$listed" && { [ -z "$shows" ] || grep -qF -- "$shows" <<<"$listed"; }; then
     ok "$name: cadrei answer $code shows it"
   else
     bad "$name: cadrei answer $code doesn't show it as expected"
