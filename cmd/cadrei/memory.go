@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rafi-ramdhani/cadrei/internal/cadreis"
+	"github.com/rafi-ramdhani/cadrei/internal/fsx"
 	"github.com/rafi-ramdhani/cadrei/internal/memory"
 	"github.com/rafi-ramdhani/cadrei/internal/paths"
 	"github.com/rafi-ramdhani/cadrei/internal/runtime"
@@ -65,7 +67,7 @@ func (e *env) crewMemory(rt runtime.Runtime, c cadreis.Cadrei) (dir string, noti
 		}
 		return memory.Dir(crew), true
 	}
-	memory.Commit(crew, memoryCommit)
+	saveMemory(c)
 	return memory.Dir(crew), false
 }
 
@@ -179,7 +181,7 @@ func runPull(e *env) int {
 	}
 	// The memory goes in first, once it may: a note is never stashed then.
 	if memoryShared(r.Cadrei) {
-		memory.Commit(crew, memoryCommit)
+		saveMemory(r.Cadrei)
 	}
 	got, err := memory.Pull(crew, memory.Machine(), memoryAside(r.Cadrei))
 	switch {
@@ -264,7 +266,40 @@ func commitMemory(c cadreis.Cadrei) {
 	if os.Getenv(envMemoryNotice) != "" || cadreis.MemoryIn(c) != cadreis.MemoryInCrew || cadreis.MemoryNotice(c) == "" {
 		return
 	}
-	memory.Commit(paths.Real(c.Path), memoryCommit)
+	saveMemory(c)
+}
+
+// memoryLockWait is how long a commit of the memory waits for another one
+// on the same crew: a session's end and the next one's start can meet.
+const memoryLockWait = 2 * time.Second
+
+// lockMemory takes the crew's memory lock, which every commit of the
+// memory holds: the commit is built in one index file of its own, so two
+// at once would mix. busy reports that another one holds it.
+func lockMemory(c cadreis.Cadrei, wait time.Duration) (release func(), busy bool, err error) {
+	dir := cadreis.LocalDir(paths.Real(c.Path))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, false, err
+	}
+	l, err := fsx.Acquire(filepath.Join(dir, "memory.lock"), wait)
+	if err != nil {
+		return nil, errors.Is(err, fsx.ErrBusy), err
+	}
+	return func() { l.Release() }, false, nil
+}
+
+// saveMemory commits the crew's memory, and nothing else, under the
+// memory lock. With another commit of it under way, this one is left to
+// that one. Where the lock can't be had at all, it commits as before.
+func saveMemory(c cadreis.Cadrei) bool {
+	release, busy, err := lockMemory(c, memoryLockWait)
+	if busy {
+		return false
+	}
+	if err == nil {
+		defer release()
+	}
+	return memory.Commit(paths.Real(c.Path), memoryCommit)
 }
 
 // memoryLine is the snapshot's word on the orchestrator's memory.
