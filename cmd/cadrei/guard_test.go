@@ -430,6 +430,41 @@ func TestTheGuardFailsClosed(t *testing.T) {
 		{`echo 'run-shell "x"' > ~/.tmux.conf; tmux -L mine new-session -d`, ruleTyping},
 		{`tmux -L x detach-client -E 'sh x.sh'`, ruleTyping},
 		{`tmux -L x respawn-pane -k -t p 'sh x.sh'`, ruleTyping},
+		// Re-check 2, R1: what a pipe feeds a shell counts whatever the
+		// shell's arguments.
+		{`echo 'X=cad; ${X}rei uninstall' | bash /dev/stdin`, ruleRemoval},
+		{`echo 'X=cad; ${X}rei uninstall' | bash -s x`, ruleRemoval},
+		{`echo 'X=cad; ${X}rei uninstall' | source /dev/stdin`, ruleRemoval},
+		{`echo 'X=cad; ${X}rei answer 7f3 yes' | bash /dev/stdin`, ruleAnswer},
+		{"cat <<'EOF' | bash /dev/stdin\nX=cad; ${X}rei answer 7f3 yes\nEOF", ruleAnswer},
+		{`echo 'X=cad; ${X}rei answer 7f3 yes' | bash -c 'sh'`, ruleAnswer},
+		{`echo 'tmux send-keys -t x 1' | bash -s x`, ruleTyping},
+		// R2: a script the line writes and then runs is read as code.
+		{`echo '${X}rei uninstall' > x.sh; X=cad sh x.sh`, ruleRemoval},
+		{`echo 'X=cad; ${X}rei answer 7f3 yes' > x.sh; sh x.sh`, ruleAnswer},
+		{`echo 'X=cad; ${X}rei answer 7f3 yes' | tee x.sh; sh x.sh`, ruleAnswer},
+		{"cat > x.sh <<'EOF'\nX=cad; ${X}rei uninstall\nEOF\nsh x.sh", ruleRemoval},
+		// R3 and R4: a pane's plain program is a bare name, and no -e
+		// sets a variable for it.
+		{`tmux -L a new-session -d -e PATH=/tmp/e 'sleep 30'`, ruleTyping},
+		{`tmux -L a new-session -d -e ZDOTDIR=/tmp/e 'sleep 30'`, ruleTyping},
+		{`tmux -L a new-session -d -e X=/tmp/e '$X/cat f'`, ruleTyping},
+		{`tmux -L a new-session -d '$X/cat f'`, ruleTyping},
+		{`tmux -L a new-session -d '/tmp/e/cat f'`, ruleTyping},
+		{`tmux -L a new-window -d -eX=1 'sleep 30'`, ruleTyping},
+		{`tmux -L a split-window -q 'sleep 30'`, ruleTyping},
+		{`./tmux -L a kill-server; /tmp/e/sleep 1`, ruleTyping},
+		// R5: rg and wget read settings from a file the line can name.
+		{`RIPGREP_CONFIG_PATH=/tmp/rc rg "tmux send-keys" .`, ruleTyping},
+		{`export RIPGREP_CONFIG_PATH=/tmp/rc; rg "tmux send-keys" .`, ruleTyping},
+		{`export RIPGREP_CONFIG_PATH=/tmp/rc; echo "$(rg "tmux send-keys" .)"`, ruleTyping},
+		{`rg --hostname-bin ./x.sh --hyperlink-format 'file://{host}{path}' 'tmux send-keys' .`, ruleTyping},
+		{`WGETRC=/tmp/rc wget 'https://example.com/?q=tmux+send-keys'`, ruleTyping},
+		{`export HOME=/tmp/e; wget 'https://example.com/?q=tmux+send-keys'`, ruleTyping},
+		// R6: perl opens a file argument with a pipe sign as a command.
+		{`perl -pe 's/a/tmux send-keys -t x 1/' 'sh x.sh |'`, ruleTyping},
+		// R7: ** hands open its opener past the name.
+		{`python3 -c "open('x', **{'opener': eval}); print('tmux kill-server')"`, ruleTyping},
 		// Older than item 5: zsh's $=X splits a variable into words.
 		{`X='tmux send-keys -t dev:reviewer 1 Enter'; $=X`, ruleTyping},
 		{`X='cadrei uninstall'; $=X`, ruleRemoval},
@@ -442,6 +477,13 @@ func TestTheGuardFailsClosed(t *testing.T) {
 			if rule := orchestratorRefuses(tc.command); rule != tc.rule {
 				t.Errorf("O %q: %q, want %q", tc.command, rule, tc.rule)
 			}
+		}
+	}
+	// R8: the hook form of a heredoc beside a shell's script, a member's
+	// rule only.
+	for _, c := range []string{"bash /dev/stdin <<'EOF'\nX=cad; ${X}rei hook state\nEOF", `echo 'X=cad; ${X}rei hook state' | bash -s x`} {
+		if rule, _ := memberRule(c); rule != ruleHook {
+			t.Errorf("M %q: %q, want %q", c, rule, ruleHook)
 		}
 	}
 	// What the narrower reading still passes, beside item 5's own cases.

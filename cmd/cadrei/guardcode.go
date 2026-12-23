@@ -106,8 +106,10 @@ func codeOf(name string, args []shWord) (code int, stdin, ok bool) {
 		t := args[i].text
 		if code >= 0 || stdin {
 			// After the code: the script's own arguments. An option
-			// here could be the interpreter's.
-			if strings.HasPrefix(t, "-") {
+			// here could be the interpreter's, and perl opens a file
+			// argument with a pipe sign as a command, so each is a
+			// plain path.
+			if strings.HasPrefix(t, "-") || !plainPath.MatchString(t) {
 				return -1, false, false
 			}
 			continue
@@ -157,6 +159,9 @@ func codeOf(name string, args []shWord) (code int, stdin, ok bool) {
 	return -1, false, false
 }
 
+// plainPath is a file argument that is nothing but a path.
+var plainPath = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./~-]+$`)
+
 // perl code the guard reads as data: substitutions (s/a/b/, with no e
 // flag, which would run the replacement) and print if /a/, split by ;.
 // A pattern or a replacement is made only of plain bytes and of a
@@ -205,7 +210,8 @@ var (
 
 func pythonInert(code string) bool {
 	skeleton, ok := pythonSkeleton(code)
-	if !ok || strings.Contains(skeleton, "__") || strings.ContainsAny(skeleton, "@`$\\") || strings.Contains(skeleton, ":=") {
+	// ** hands a call keywords by a dict, past the names read here.
+	if !ok || strings.Contains(skeleton, "__") || strings.ContainsAny(skeleton, "@`$\\") || strings.Contains(skeleton, ":=") || strings.Contains(skeleton, "**") {
 		return false
 	}
 	// Its tokens: names, numbers, a " for each string, and every other

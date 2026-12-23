@@ -454,7 +454,7 @@ func onPrivateServer(args []shWord, line *lineText) bool {
 				return false
 			}
 		case privateStarts[name] != "":
-			if !privateStart(own, privateStarts[name]) {
+			if !privateStart(own, privateStarts[name], privateFlags[name]) {
 				return false
 			}
 		}
@@ -473,8 +473,14 @@ var privateCommands = setOf("new-session", "new-window", "split-window", "kill-s
 	"display-message", "wait-for", "start-server")
 
 // privateStarts are the commands that take a shell command after their
-// flags, each with the letters of its flags that take a value.
-var privateStarts = map[string]string{"new-session": "ceFfnstxy", "new-window": "ceFnt", "split-window": "ceFlpt"}
+// flags, each with the letters of its flags that take a value, and
+// privateFlags the letters of its other flags. -e is in neither: a
+// variable set for the pane (PATH, ZDOTDIR) can turn a plain program into
+// a file.
+var (
+	privateStarts = map[string]string{"new-session": "cFfnstxy", "new-window": "cFnt", "split-window": "cFlpt"}
+	privateFlags  = map[string]string{"new-session": "AdDEPX", "new-window": "abdkPS", "split-window": "bdfhIvPZ"}
+)
 
 // privateValue is a flag's value that is one plain word: a name, a size,
 // a folder. Were the flag to take none, the word alone could run nothing
@@ -486,7 +492,7 @@ var privateValue = regexp.MustCompile(`^[A-Za-z0-9_@%:=.,/+~-]*$`)
 // that is itself a plain line (plainLine): the private server's shell
 // runs it while the rest of the command line goes on, so it counts as
 // part of that line.
-func privateStart(args []shWord, values string) bool {
+func privateStart(args []shWord, values, flags string) bool {
 	i := 0
 	for ; i < len(args); i++ {
 		t := strings.TrimSuffix(args[i].text, ";")
@@ -495,6 +501,9 @@ func privateStart(args []shWord, values string) bool {
 		}
 		for j := 1; j < len(t); j++ {
 			if strings.IndexByte(values, t[j]) < 0 {
+				if strings.IndexByte(flags, t[j]) < 0 {
+					return false // -e, or a flag the guard doesn't know
+				}
 				continue
 			}
 			value := t[j+1:]
@@ -598,15 +607,20 @@ func privateLine(line *lineText) bool {
 // plainLine reports whether a line the guard read is made only of what
 // can't make or change a socket, a link or a file: it runs no
 // substitution, makes no function and sets no variable (HOME is where
-// tmux finds its config), each command's program is one of privateAround,
-// and its output goes nowhere but /dev/null or another descriptor.
+// tmux finds its config), each command's program is one of privateAround
+// by its bare name, and its output goes nowhere but /dev/null or another descriptor.
 func plainLine(shell *shLine) bool {
 	if shell.defines || len(shell.subs) > 0 {
 		return false
 	}
 	for _, pipe := range shell.pipes {
 		for _, c := range pipe {
-			if len(c.words) == 0 || assignment.MatchString(c.words[0].text) || !privateAround[wordName(c.words[0])] {
+			// A plain program is one of the names, written out bare: no
+			// path, expansion or pattern that could make it another.
+			if len(c.words) == 0 {
+				return false
+			}
+			if w := c.words[0]; !privateAround[w.text] || w.expands || w.pattern && w.text != "[" {
 				return false
 			}
 			for _, o := range c.outputs {

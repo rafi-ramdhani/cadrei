@@ -217,7 +217,12 @@ func guardCommand(rule guardRule, c *shCommand, fed bool, line *lineText, depth 
 	if unknown && line.mentions() {
 		return true
 	}
-	if inert(name, words[p+1:]) {
+	// rg and wget read settings that can name a program to run, from a
+	// file their environment points at: they are data programs only as
+	// the first word of a command on the line itself, on a line that
+	// names none of those variables.
+	settings := readsSettings[name] && (p != 0 || len(words) != len(c.words) || line.depth > 0 || settingsVars.MatchString(line.text))
+	if inert(name, words[p+1:]) && !settings {
 		return false
 	}
 	if rule.runs(c, words, p, fed, line) {
@@ -266,7 +271,7 @@ func guardCommand(rule guardRule, c *shCommand, fed bool, line *lineText, depth 
 		}
 		return guardLine(rule, strings.Join(code, " "), depth+1)
 	case name == "source" || name == ".":
-		return inputRuns(rule, c, depth) || len(words) > p+1 && unseenScript(rule, c, line)
+		return inputRuns(rule, c, depth) || len(words) > p+1 && (fed || unseenScript(rule, c, line))
 	case shells[name] || unknown:
 		return inputRuns(rule, c, depth) || shellRuns(rule, c, words[p+1:], fed, line, depth)
 	}
@@ -276,6 +281,13 @@ func guardCommand(rule guardRule, c *shCommand, fed bool, line *lineText, depth 
 // shellRuns checks what a shell runs: its -c code, a script file (which
 // the guard can't see: unseenScript), or its stdin.
 func shellRuns(rule guardRule, c *shCommand, args []shWord, fed bool, line *lineText, depth int) bool {
+	// What a pipe feeds it, the guard can't read, so a mention there
+	// counts, whatever the shell's arguments: bash -s and bash /dev/stdin
+	// read their stdin as the script, and -c code can pass it on to a
+	// shell.
+	if fed {
+		return true
+	}
 	code := false
 	for _, a := range args {
 		if strings.HasPrefix(a.bare, "-") || strings.HasPrefix(a.bare, "+") {
@@ -289,12 +301,7 @@ func shellRuns(rule guardRule, c *shCommand, args []shWord, fed bool, line *line
 		}
 		return unseenScript(rule, c, line)
 	}
-	if c.fromFile {
-		return unseenScript(rule, c, line)
-	}
-	// What a pipe feeds it, the guard can't read, so a mention there
-	// counts.
-	return fed
+	return c.fromFile && unseenScript(rule, c, line)
 }
 
 // inputRuns reads a shell's heredocs and here-strings as its code, as the
@@ -314,10 +321,37 @@ func inputRuns(rule guardRule, c *shCommand, depth int) bool {
 // can't see (sh run.sh, bash -s, source x, sh < file): the script could
 // run any word the command gives it, so one that names what rule looks
 // for counts, and so does the line, read as the rule reads such a line.
+// The script could also be a file the line itself writes first (echo
+// '...' > x.sh; sh x.sh), so what a command on the line sends to a file
+// (its words and its heredocs, through a redirection or tee) is read as a
+// shell's code too.
 func unseenScript(rule guardRule, c *shCommand, line *lineText) bool {
 	for _, w := range c.words {
 		if rule.mentions(w.text) {
 			return true
+		}
+	}
+	if line.shell != nil && line.depth < 16 {
+		for _, pipe := range line.shell.pipes {
+			writes := false
+			for _, o := range pipe {
+				writes = writes || len(o.outputs) > 0 || len(o.words) > 0 && wordName(o.words[0]) == "tee"
+			}
+			for _, o := range pipe {
+				if !writes || o == c {
+					continue
+				}
+				for _, w := range o.words {
+					if guardLine(rule, w.text, line.depth+1) {
+						return true
+					}
+				}
+				for _, in := range o.input {
+					if guardLine(rule, in, line.depth+1) {
+						return true
+					}
+				}
+			}
 		}
 	}
 	return line.unseen()
@@ -445,8 +479,12 @@ var (
 	// ghRuns: gh commands that can run a command of the line's.
 	ghRuns = setOf("alias", "extension", "ext")
 
-	assignment    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+?=`)
-	plainName     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+?=`)
+	plainName  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// readsSettings: the data programs that read settings which can name
+	// a program, and settingsVars, where they find them.
+	readsSettings = setOf("rg", "wget")
+	settingsVars  = regexp.MustCompile(`RIPGREP_CONFIG_PATH|WGETRC|\bHOME\+?=`)
 	guardDuration = regexp.MustCompile(`^[0-9.]+[smhd]?$`)
 )
 
@@ -530,7 +568,7 @@ func inert(name string, args []shWord) bool {
 	switch name {
 	case "rg":
 		for _, a := range args {
-			if opt, _, _ := strings.Cut(a.bare, "="); opt == "--pre" {
+			if opt, _, _ := strings.Cut(a.bare, "="); opt == "--pre" || opt == "--hostname-bin" {
 				return false
 			}
 		}
