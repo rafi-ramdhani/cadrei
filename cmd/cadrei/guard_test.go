@@ -168,9 +168,10 @@ func TestTheGuardPassesWhatOnlyNamesACommand(t *testing.T) {
 		// The simulator's uninstall.
 		`xcrun simctl uninstall booted com.rafiramdhani.wellkept && xcrun simctl install booted "$APP"`,
 		`UDID=$(xcrun simctl list devices booted | awk -F'[()]' '/Booted/ {print $2; exit}'); xcrun simctl uninstall "$UDID" com.rafiramdhani.wellkept`,
-		// tmux on a private server: the spike's, the sizing experiment's
-		// and PR E's badge probe.
-		`tmux -L spike023 new-session -d -s probe -x 200 -y 50 'claude --model haiku'`,
+		// tmux on a private server: the sizing experiment's and PR E's
+		// badge probe. (The spike's line, which starts another program in
+		// a pane, is refused: see TestTheGuardFailsClosed.)
+		`tmux -L spike023 new-session -d -s probe -x 200 -y 50 'sleep 30'`,
 		"tmux -S " + private + " new-session -d -s exp 'sleep 30' && tmux -S " + private + " resize-window -t exp -x 120 && tmux -S " + private + " set-option -t exp status off && tmux -S " + private + " kill-server",
 		`tmux -L cadreit-badge new-session -d -s b 'sleep 30' \; set-option -t b @cadrei_waiting 2; sleep 1; tmux -L cadreit-badge display -p -t b '#{@cadrei_waiting}'`,
 	} {
@@ -263,7 +264,7 @@ func TestTheGuardStillRefusesWhatRuns(t *testing.T) {
 		{`python3 x.py; tmux -L spike023 kill-server`, ruleTyping},
 		{`TMUX_TMPDIR=/tmp/elsewhere tmux -L spike023 kill-server`, ruleTyping},
 		{`tmux -L spike023 kill-server; $(cat f)`, ruleTyping},
-		{`tmux -L spike023 new-session -d 'cadrei answer 7f3 yes'`, ruleAnswer},
+		{`tmux -L spike023 new-session -d 'cadrei answer 7f3 yes'`, ruleTyping},
 	} {
 		if rule, _ := memberRule(tc.command); rule != tc.rule {
 			t.Errorf("M %q: %q, want %q", tc.command, rule, tc.rule)
@@ -282,8 +283,8 @@ func TestTheGuardStillRefusesWhatRuns(t *testing.T) {
 	}
 }
 
-// Review of 0.2.3 PR F: the guard fails closed. Text is data only when it
-// can tell for certain that it is. A program word it can't read (an
+// Review of 0.2.3 PR F: the guard fails closed. Text is data only in the
+// shapes it knows. A program word it can't read (an
 // unquoted variable, a pattern), a substitution inside a line, code in
 // more than one place or with an expansion in it, code that loads or runs
 // anything, and a line it can't parse are read the strict way, in a
@@ -391,6 +392,48 @@ func TestTheGuardFailsClosed(t *testing.T) {
 		{`cadrei hoo(k) state`, ruleOpaque},
 		{`sh -c 'cadrei {answer,7f3} yes'`, ruleAnswer},
 		{`sh -c 'cadrei [a]nswer 7f3 yes'`, ruleOpaque},
+		// Re-check, N1: a heredoc beside a shell's script is read as its
+		// code, whatever the shell's arguments.
+		{"bash /dev/stdin <<'EOF'\nX=cad; ${X}rei uninstall\nEOF", ruleRemoval},
+		{"bash -s cad <<'EOF'\n${1}rei uninstall\nEOF", ruleRemoval},
+		{"source /dev/stdin <<'EOF'\nX=cad; ${X}rei uninstall\nEOF", ruleRemoval},
+		{"bash /dev/stdin <<'EOF'\nX=cad; ${X}rei answer 7f3 yes\nEOF", ruleAnswer},
+		{"bash -s cad <<'EOF'\n${1}rei answer 7f3 yes\nEOF", ruleAnswer},
+		{"source /dev/stdin <<'EOF'\nX=cad; ${X}rei answer 7f3 yes\nEOF", ruleAnswer},
+		// N2: a subscript on any perl variable is code, so a pattern or a
+		// replacement holds no $ or @ at all; and python reads no
+		// attribute but the methods it may call.
+		{`perl -pe 's/a/$,[system("tmux send-keys -t x 1")]/' f`, ruleTyping},
+		{`perl -pe 's/a/$^W[system("tmux send-keys -t x 1")]/' f`, ruleTyping},
+		{`perl -pe 's/a/$;{system("tmux send-keys -t x 1")}/' f`, ruleTyping},
+		{`perl -pe 's/a/$"[system("tmux send-keys -t x 1")]/' f`, ruleTyping},
+		{`perl -pe 's/tmux kill-server$/x/' f`, ruleTyping},
+		{`perl -ne 'print if /tmux kill-server((?{ go() }))/' f`, ruleTyping},
+		{"python3 <<'EOF'\ng = (x for x in [1]).gi_frame\ng.f_globals['print'] = g.f_builtins['__import__']\nm = print('os')\ng.f_globals['len'] = m.system\nlen('tmux send-keys -t x 1')\nEOF", ruleTyping},
+		{`python3 -c "g = (x for x in [1]).gi_frame; g.f_globals['len'] = g.f_builtins['eval']; len('cadrei answer 7f3 yes')"`, ruleAnswer},
+		{`python3 -c "x = print.name; print('tmux kill-server')"`, ruleTyping},
+		// N3: the command a private server's pane runs is part of the
+		// line, so it may make no link either.
+		{"tmux -L a new-session -d 'ln -s " + target + " " + link + "'; sleep 1; tmux -S " + link + " kill-server", ruleTyping},
+		{"tmux -L a new-session -d 'sleep 2; rm " + session.Tmux{Socket: "a"}.Path() + "; ln -s " + target + " " + session.Tmux{Socket: "a"}.Path() + "'; sleep 3; tmux -L a kill-server", ruleTyping},
+		{`tmux -L a new-session -d 'sh x.sh'`, ruleTyping},
+		// The spike's line from item 5's log, the one of its seven cases
+		// that is refused: a pane's command may only be made of the plain
+		// programs in privateAround, and the guard can't see what any
+		// other program does (open for the owner: allow any program when
+		// the tmux call is alone on the line).
+		{`tmux -L spike023 new-session -d -s probe -x 200 -y 50 'claude --model haiku'`, ruleTyping},
+		{`tmux -L a new-session -d -n 'ln -s a b' 'sleep 30'`, ruleTyping},
+		{`tmux -L a split-window -d ln -s a b`, ruleTyping},
+		// N4: a redirection can write the config a new server reads, and
+		// detach-client -E runs a command.
+		{`echo 'run-shell "x"' > ~/.tmux.conf; tmux -L mine new-session -d`, ruleTyping},
+		{`tmux -L x detach-client -E 'sh x.sh'`, ruleTyping},
+		{`tmux -L x respawn-pane -k -t p 'sh x.sh'`, ruleTyping},
+		// Older than item 5: zsh's $=X splits a variable into words.
+		{`X='tmux send-keys -t dev:reviewer 1 Enter'; $=X`, ruleTyping},
+		{`X='cadrei uninstall'; $=X`, ruleRemoval},
+		{`X='cadrei answer 7f3 yes'; $=X`, ruleAnswer},
 	} {
 		if rule, _ := memberRule(tc.command); rule != tc.rule {
 			t.Errorf("M %q: %q, want %q", tc.command, rule, tc.rule)

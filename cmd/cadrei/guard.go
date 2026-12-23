@@ -266,9 +266,9 @@ func guardCommand(rule guardRule, c *shCommand, fed bool, line *lineText, depth 
 		}
 		return guardLine(rule, strings.Join(code, " "), depth+1)
 	case name == "source" || name == ".":
-		return len(words) > p+1 && unseenScript(rule, c, line)
+		return inputRuns(rule, c, depth) || len(words) > p+1 && unseenScript(rule, c, line)
 	case shells[name] || unknown:
-		return shellRuns(rule, c, words[p+1:], fed, line, depth)
+		return inputRuns(rule, c, depth) || shellRuns(rule, c, words[p+1:], fed, line, depth)
 	}
 	return false
 }
@@ -292,14 +292,22 @@ func shellRuns(rule guardRule, c *shCommand, args []shWord, fed bool, line *line
 	if c.fromFile {
 		return unseenScript(rule, c, line)
 	}
-	// Its heredocs are read as its code, as the shell reads them; what a
-	// pipe feeds it, the guard can't read, so a mention there counts.
+	// What a pipe feeds it, the guard can't read, so a mention there
+	// counts.
+	return fed
+}
+
+// inputRuns reads a shell's heredocs and here-strings as its code, as the
+// shell reads them. Beside a script (bash /dev/stdin, bash -s, source
+// /dev/stdin) they can be its code too, so they're read the same way
+// whatever the shell's arguments.
+func inputRuns(rule guardRule, c *shCommand, depth int) bool {
 	for _, in := range c.input {
 		if guardLine(rule, in, depth+1) {
 			return true
 		}
 	}
-	return fed
+	return false
 }
 
 // unseenScript reads a command that hands a shell a script the guard
@@ -898,6 +906,10 @@ func parseShell(s string) (shLine, bool) {
 			// be known. The quotes are read as a string after it.
 			addx("$")
 			return i
+		case strings.IndexByte("=~^+", c) >= 0:
+			// zsh's $=x, $~x, $^x and $+x: $=x splits x into words.
+			addx(s[i : i+2])
+			return i + 1
 		}
 		addc('$')
 		return i

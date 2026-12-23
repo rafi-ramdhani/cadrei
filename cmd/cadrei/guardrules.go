@@ -417,7 +417,7 @@ func onPrivateServer(args []shWord, line *lineText) bool {
 			continue
 		}
 		name, ok := tmuxCommand(w.text)
-		if !ok || privateNever[name] {
+		if !ok || !privateCommands[name] {
 			return false
 		}
 		first := i
@@ -426,26 +426,100 @@ func onPrivateServer(args []shWord, line *lineText) bool {
 			if a.expands || a.pattern && !a.quoted || strings.Contains(a.text, "#(") || reformats.MatchString(a.text) {
 				return false
 			}
-			// A command string (new-session's, set-option's) is code the
-			// private server's shell runs.
+			// No argument may type into tmux itself, whatever it's for.
 			if !strings.HasPrefix(a.text, "-") && guardLine(tmuxRule{}, a.text, 1) {
 				return false
 			}
 			end = strings.HasSuffix(a.text, ";")
 		}
-		// set-option sets hooks too, whose value is a tmux command.
-		if (name == "set-option" || name == "set-window-option") && !privateOption(args[first:i]) {
-			return false
+		own := args[first:i]
+		switch {
+		case name == "set-option" || name == "set-window-option":
+			// set-option sets hooks too, whose value is a tmux command.
+			if !privateOption(own) {
+				return false
+			}
+		case name == "display-message":
+			// As on any server: only to print, and never into a pane.
+			printing := false
+			for _, a := range own {
+				if f, ok := strings.CutPrefix(a.text, "-"); ok {
+					printing = printing || strings.Contains(f, "p")
+					if strings.Contains(f, "I") {
+						return false
+					}
+				}
+			}
+			if !printing {
+				return false
+			}
+		case privateStarts[name] != "":
+			if !privateStart(own, privateStarts[name]) {
+				return false
+			}
 		}
 	}
 	return true
 }
 
-// privateNever are the tmux commands refused on every server: they type
-// or paste into a pane, run a shell command or a file the guard can't
-// read, or write a file (save-buffer).
-var privateNever = setOf("send-keys", "send-prefix", "paste-buffer", "set-buffer", "load-buffer", "save-buffer", "run-shell", "if-shell", "source-file", "set-hook",
-	"pipe-pane", "command-prompt", "confirm-before", "display-popup", "display-menu", "bind-key")
+// privateCommands are the tmux commands a private server may run: the
+// ones that start, size, name, pick, read and end sessions, windows and
+// panes. Every other command is refused there as on any server: the ones
+// that type or paste, run a shell command or a file, write a file, set a
+// hook or a key, or run a command in a client.
+var privateCommands = setOf("new-session", "new-window", "split-window", "kill-server", "kill-session", "kill-window", "kill-pane",
+	"resize-window", "resize-pane", "rename-session", "rename-window", "select-window", "select-pane", "set-option", "set-window-option",
+	"capture-pane", "list-sessions", "list-windows", "list-panes", "list-clients", "has-session", "show-options", "show-environment",
+	"display-message", "wait-for", "start-server")
+
+// privateStarts are the commands that take a shell command after their
+// flags, each with the letters of its flags that take a value.
+var privateStarts = map[string]string{"new-session": "ceFfnstxy", "new-window": "ceFnt", "split-window": "ceFlpt"}
+
+// privateValue is a flag's value that is one plain word: a name, a size,
+// a folder. Were the flag to take none, the word alone could run nothing
+// that matters.
+var privateValue = regexp.MustCompile(`^[A-Za-z0-9_@%:=.,/+~-]*$`)
+
+// privateStart reports whether the arguments of a command that starts a
+// pane are its flags, with plain values, and then at most a shell command
+// that is itself a plain line (plainLine): the private server's shell
+// runs it while the rest of the command line goes on, so it counts as
+// part of that line.
+func privateStart(args []shWord, values string) bool {
+	i := 0
+	for ; i < len(args); i++ {
+		t := strings.TrimSuffix(args[i].text, ";")
+		if !strings.HasPrefix(t, "-") || t == "-" || t == "--" {
+			break
+		}
+		for j := 1; j < len(t); j++ {
+			if strings.IndexByte(values, t[j]) < 0 {
+				continue
+			}
+			value := t[j+1:]
+			if value == "" {
+				if i++; i >= len(args) {
+					return false
+				}
+				value = strings.TrimSuffix(args[i].text, ";")
+			}
+			if !privateValue.MatchString(value) {
+				return false
+			}
+			break
+		}
+	}
+	if i >= len(args) {
+		return true
+	}
+	var command []string
+	for _, a := range args[i:] {
+		command = append(command, strings.TrimSuffix(a.text, ";"))
+	}
+	shell, ok := parseShell(strings.Join(command, " "))
+	return ok && plainLine(&shell)
+}
 
 // privateOptions are the tmux options a private server's set-option may
 // set, by their full names: ones that hold no command. Any other is
@@ -515,18 +589,30 @@ func privateSocket(flag byte, value string) string {
 // privateLine reports whether a line with tmux on a private server does
 // nothing else that could point its socket elsewhere, or hand tmux a
 // config file: it is the whole command line (not a substitution or a
-// shell's code inside one, which the guard reads without the rest), it
-// runs no substitution, makes no function and sets no variable
-// (TMUX_TMPDIR, or HOME, where tmux finds its config), and its other
-// commands are plain ones that make no link and move no file.
+// shell's code inside one, which the guard reads without the rest), and
+// it is a plain line (plainLine).
 func privateLine(line *lineText) bool {
-	if line.depth > 0 || line.shell == nil || line.shell.defines || len(line.shell.subs) > 0 || strings.Contains(line.text, "TMUX_TMPDIR") {
+	return line.depth == 0 && line.shell != nil && !strings.Contains(line.text, "TMUX_TMPDIR") && plainLine(line.shell)
+}
+
+// plainLine reports whether a line the guard read is made only of what
+// can't make or change a socket, a link or a file: it runs no
+// substitution, makes no function and sets no variable (HOME is where
+// tmux finds its config), each command's program is one of privateAround,
+// and its output goes nowhere but /dev/null or another descriptor.
+func plainLine(shell *shLine) bool {
+	if shell.defines || len(shell.subs) > 0 {
 		return false
 	}
-	for _, pipe := range line.shell.pipes {
+	for _, pipe := range shell.pipes {
 		for _, c := range pipe {
-			if len(c.words) > 0 && (assignment.MatchString(c.words[0].text) || !privateAround[wordName(c.words[0])]) {
+			if len(c.words) == 0 || assignment.MatchString(c.words[0].text) || !privateAround[wordName(c.words[0])] {
 				return false
+			}
+			for _, o := range c.outputs {
+				if o.text != "/dev/null" && (o.text == "" || strings.Trim(o.text, "0123456789") != "") {
+					return false
+				}
 			}
 		}
 	}
@@ -534,8 +620,9 @@ func privateLine(line *lineText) bool {
 }
 
 // privateAround are the programs a line with tmux on a private server may
-// also run.
-var privateAround = setOf("tmux", "sleep", "echo", "printf", "true", "false", "test", "[", "cat", "grep", "head", "tail", "wc", "cd", "pwd", "ls", "mkdir", "rm")
+// also run, and the ones a pane it starts may run: they wait, print and
+// read.
+var privateAround = setOf("tmux", "sleep", "echo", "printf", "true", "false", "test", "[", "cat", "grep", "head", "tail", "wc", "cd", "pwd", "ls")
 
 // programAt finds program name run by a command whose program is
 // words[p]: that one, the word after a wrapper option's value (sudo -u

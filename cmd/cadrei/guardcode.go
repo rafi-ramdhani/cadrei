@@ -9,9 +9,9 @@ import (
 
 // Code an interpreter runs (python's -c, perl's -e, awk's program, a
 // script on python's stdin) that names tmux or cadrei's commands is data
-// only when the guard can tell for certain that it runs and loads
-// nothing: it reads the whole of it, and it has one of the few shapes
-// that can do neither (plainCode). A note a python heredoc writes, a perl
+// only when the guard reads the whole of it, and it has one of the few
+// shapes the guard knows, each a short list of what the code may be made
+// of (plainCode). A note a python heredoc writes, a perl
 // edit whose patterns name cadrei answer, or an awk search for tmux has
 // one. Anything else is read the strict way, as every word of a program
 // the guard doesn't know is: code in more than one place, code with an
@@ -157,23 +157,20 @@ func codeOf(name string, args []shWord) (code int, stdin, ok bool) {
 	return -1, false, false
 }
 
-// perl code that runs and loads nothing: substitutions (s/a/b/, with no e
+// perl code the guard reads as data: substitutions (s/a/b/, with no e
 // flag, which would run the replacement) and print if /a/, split by ;.
-// Nothing in a pattern or a replacement may run code: no ${...} or
-// @{...}, no subscript after a variable, no ->, no (?{...}), no backtick.
-var (
-	perlShape = regexp.MustCompile(`(?s)^\s*(?:` + perlStatement + `\s*;\s*)*` + perlStatement + `\s*;?\s*$`)
-	perlRuns  = regexp.MustCompile("[$@]#?[A-Za-z0-9_:]*\\s*[\\[{]|\\(\\?\\??\\{|\\(\\*\\{|->|`")
-)
-
+// A pattern or a replacement is made only of plain bytes and of a
+// backslash with the byte after it. It holds no $ or @ (perl puts a
+// variable's value there, and a subscript on one is code), no backtick,
+// and no ( with a ? or a * after it (a pattern's code block is one).
 const (
-	perlBody      = `(?:\\.|[^/\\])*`
+	perlBody      = `(?:\\.|\(+(?:[^?*/\\$@` + "`" + `(]|\\.)|[^/\\$@` + "`" + `(])*\(*`
 	perlStatement = `(?:s/` + perlBody + `/` + perlBody + `/[gimsx]*|print\s+(?:if|unless)\s+/` + perlBody + `/[imsx]*)`
 )
 
-func perlInert(code string) bool {
-	return perlShape.MatchString(code) && !perlRuns.MatchString(code)
-}
+var perlShape = regexp.MustCompile(`(?s)^\s*(?:` + perlStatement + `\s*;\s*)*` + perlStatement + `\s*;?\s*$`)
+
+func perlInert(code string) bool { return perlShape.MatchString(code) }
 
 // awk code that runs nothing: one pattern, alone or printing fields
 // (/a/, /a/ { print $1 }).
@@ -181,18 +178,19 @@ var awkShape = regexp.MustCompile(`^\s*/(?:\\.|[^/\\\n])*/\s*(?:\{\s*print(?:\s+
 
 func awkInert(code string) bool { return awkShape.MatchString(code) }
 
-// python code that runs and loads nothing. Past its strings and comments
-// (what a string says is data), it may hold no import, no def, class or
-// lambda, no name with __ in it, and no call but the few in pythonCalls
-// and pythonMethods, which read and write files and text and call nothing
-// they're given. Those names may only be called, so none can be given
-// another meaning. With no import, no module that runs a program can be
-// reached.
+// python code the guard reads as data. Past its strings and comments
+// (what a string says is data), it is made only of names, numbers and
+// punctuation, where: the only calls are the few in pythonCalls, and
+// after a dot the few in pythonMethods, which read and write files and
+// text and call nothing they're given; a dot is followed by nothing but
+// one of pythonMethods, called (so no other attribute is read or set);
+// those names are only ever called, so none can be given another meaning;
+// and there is no import, def, class or lambda, and no name with __.
 var (
 	pythonCalls = setOf("open", "print", "len", "str", "int", "repr", "range", "enumerate", "list", "dict", "set", "tuple", "bool", "sum", "any", "all", "zip", "reversed")
 	// pythonMethods are called after a dot.
 	pythonMethods = setOf("read", "readlines", "write", "writelines", "close", "replace", "split", "splitlines", "join", "strip", "lstrip", "rstrip",
-		"startswith", "endswith", "lower", "upper", "find", "rfind", "count", "index", "format", "append", "extend", "insert", "pop", "get", "items", "keys", "values", "encode", "decode")
+		"startswith", "endswith", "lower", "upper", "find", "rfind", "count", "index", "append", "extend", "insert", "pop", "get", "items", "keys", "values")
 	// pythonBefore are the keywords a ( may follow without being a call.
 	pythonBefore = setOf("if", "elif", "else", "in", "not", "and", "or", "is", "return", "assert", "while", "for", "with", "del", "yield", "except")
 	// pythonNever: what loads or makes code, and open's opener, which it
@@ -201,6 +199,8 @@ var (
 	// pythonPrefixes are the letters a plain string may start with. An
 	// f-string holds code.
 	pythonPrefixes = setOf("", "r", "u", "b", "br", "rb")
+	// pythonExponent is what may follow the dot of a number (1.e5, 1.j).
+	pythonExponent = regexp.MustCompile(`^[eEjJ][0-9]*$`)
 )
 
 func pythonInert(code string) bool {
@@ -251,6 +251,12 @@ func pythonInert(code string) bool {
 					return false
 				}
 			case prev.text != "" && (pythonNameByte(prev.text[0]) || strings.ContainsAny(prev.text, `)]}"`)):
+				return false
+			}
+		case t.text == ".":
+			// A dot is a number's, or comes before a method this reads.
+			number := func(t token) bool { return t.text != "" && t.text[0] >= '0' && t.text[0] <= '9' }
+			if !(next.name && pythonMethods[next.text]) && !number(next) && !(number(prev) && (!next.name || pythonExponent.MatchString(next.text))) {
 				return false
 			}
 		case !t.name:
