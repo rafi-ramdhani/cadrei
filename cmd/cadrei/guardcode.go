@@ -8,35 +8,33 @@ import (
 )
 
 // Code an interpreter runs (python's -c, perl's -e, awk's program, a
-// script on python's stdin) is read for what it runs, not for what it
-// only names: a code body that names tmux or cadrei's commands is flagged
-// only when it can run a program (execLike). A note a python heredoc
-// writes, a perl edit whose patterns name cadrei answer, or an awk search
-// for tmux runs nothing. The interpreter's other words, and every word of
-// a program the guard doesn't know, are read the strict way still: a
-// script could run them.
+// script on python's stdin) that names tmux or cadrei's commands is data
+// only when the guard can tell for certain that it runs and loads
+// nothing: it reads the whole of it, and it has one of the few shapes
+// that can do neither (plainCode). A note a python heredoc writes, a perl
+// edit whose patterns name cadrei answer, or an awk search for tmux has
+// one. Anything else is read the strict way, as every word of a program
+// the guard doesn't know is: code in more than one place, code with an
+// expansion in it, an option the guard doesn't know, an import, a call it
+// doesn't know, and every other language.
 
-// interpreters are the programs whose code the guard reads this way, with
-// the options that take code and the ones it can't read past.
+// interpreter is a program whose code the guard reads this way.
 type interpreter struct {
-	code   string          // the letters of the short options that take code (c, e)
-	long   map[string]bool // the long options that take code
-	unsafe map[string]bool // options that load code the guard can't see: no reading past them
-	values string          // the letters of the short options that take a value
-	stdin  bool            // with no code or script given, it reads its code on stdin
+	code   string                 // the letters of the short options that take code as the next word (c, e)
+	plain  string                 // the letters of the short options that take no value and load nothing
+	values string                 // the letters of the short options that take a value
+	stdin  bool                   // with no code or script given, it reads its code on stdin
+	inert  func(code string) bool // whether code can run and load nothing
 }
 
 var interpreters = map[string]interpreter{
-	"python":  {code: "c", values: "WX", unsafe: setOf("-m"), stdin: true},
-	"python3": {code: "c", values: "WX", unsafe: setOf("-m"), stdin: true},
-	"perl":    {code: "eE", values: "I", unsafe: setOf("-M", "-m", "-d", "-x"), stdin: true},
-	"ruby":    {code: "e", values: "IECrx", unsafe: setOf("-r", "-x"), stdin: true},
-	"node":    {code: "ep", long: setOf("--eval", "--print"), unsafe: setOf("-r", "--require", "--import", "--loader", "--experimental-loader"), stdin: true},
-	"php":     {code: "r", values: "cdz", unsafe: setOf("-d", "-c", "-z"), stdin: true},
-	"awk":     {values: "Fv", unsafe: setOf("-f", "-l", "-i", "--load", "--include", "--file")},
-	"gawk":    {values: "Fv", unsafe: setOf("-f", "-l", "-i", "--load", "--include", "--file")},
-	"mawk":    {values: "Fv", unsafe: setOf("-f")},
-	"nawk":    {values: "Fv", unsafe: setOf("-f")},
+	"python":  {code: "c", plain: "BEIOSbqsuv", stdin: true, inert: pythonInert},
+	"python3": {code: "c", plain: "BEIOSbqsuv", stdin: true, inert: pythonInert},
+	"perl":    {code: "e", plain: "0123456789anplw", stdin: true, inert: perlInert},
+	"awk":     {values: "Fv", inert: awkInert},
+	"gawk":    {values: "Fv", inert: awkInert},
+	"mawk":    {values: "Fv", inert: awkInert},
+	"nawk":    {values: "Fv", inert: awkInert},
 }
 
 // interpreterOf is the interpreter a program is, by its name: python3.12
@@ -51,58 +49,85 @@ func interpreterOf(name string) (interpreter, bool) {
 	return interpreter{}, false
 }
 
+// plainCode finds the code of an interpreter, the program at words[p],
+// that is data to the rules about what runs: the index of its code among
+// the words after the program (or -1), and whether the heredoc on its
+// stdin is such code. It is only when all of this holds:
+//
+//   - the guard read the whole command line and nothing on it changes
+//     what the interpreter gets from the shell (settled), and the
+//     interpreter is the command's first word (no variable set for it, no
+//     env or other program before it);
+//   - its arguments read whole (codeOf): no expansion or pattern in any,
+//     only options the guard knows, and code in one place only;
+//   - code in an argument comes with no heredoc beside it, and code on
+//     stdin is one heredoc the shell expands nothing in;
+//   - the code can run and load nothing, by its language's shapes.
+func plainCode(c *shCommand, words []shWord, p int, line *lineText) (code int, stdin bool) {
+	if p != 0 || len(words) != len(c.words) || !line.settled() {
+		return -1, false
+	}
+	name := wordName(words[p])
+	in, _ := interpreterOf(name)
+	at, onStdin, ok := codeOf(name, words[p+1:])
+	switch {
+	case !ok:
+	case at >= 0:
+		if len(c.input) == 0 && in.inert(words[p+1+at].text) {
+			return at, false
+		}
+	case onStdin:
+		if len(c.input) == 1 && c.literal[0] && !c.fromFile && in.inert(c.input[0]) {
+			return -1, true
+		}
+	}
+	return -1, false
+}
+
 // codeOf reads an interpreter's arguments: which of them is its code (an
-// index into args, or -1), and whether its stdin is. ok is false when an
-// option loads code the guard can't see, or one it doesn't know comes
-// before the code: then nothing is read this way.
+// index into args, or -1), and whether its stdin is. ok is false for
+// arguments the guard can't read whole: one with an expansion or a
+// pattern (which could be another option), an option it doesn't know,
+// code joined to its option, an option after the code (a second -e, or
+// one that loads code), or a script file.
 func codeOf(name string, args []shWord) (code int, stdin, ok bool) {
 	in, known := interpreterOf(name)
 	if !known {
 		return -1, false, false
 	}
-	awk := in.code == ""
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a.expands {
+	for _, a := range args {
+		if a.expands || a.pattern {
 			return -1, false, false
 		}
-		t := a.text
+	}
+	awk := in.code == ""
+	code = -1
+	for i := 0; i < len(args); i++ {
+		t := args[i].text
+		if code >= 0 || stdin {
+			// After the code: the script's own arguments. An option
+			// here could be the interpreter's.
+			if strings.HasPrefix(t, "-") {
+				return -1, false, false
+			}
+			continue
+		}
 		switch {
 		case t == "-" && in.stdin:
-			return -1, true, true
-		case t == "--":
-			if awk && i+1 < len(args) {
-				return i + 1, false, true
-			}
-			return -1, false, false
+			stdin = true
+		case t == "--" && awk && i+1 < len(args):
+			code, i = i+1, i+1
 		case strings.HasPrefix(t, "--"):
-			opt, _, _ := strings.Cut(t, "=")
-			switch {
-			case in.unsafe[opt]:
-				return -1, false, false
-			case in.long[opt] && !strings.Contains(t, "="):
-				if i+1 < len(args) {
-					return i + 1, false, true
-				}
-				return -1, false, false
-			}
-			// Another long option: python's --version and the like take no
-			// value; one that does would only be read as the code here.
-			continue
+			return -1, false, false
 		case strings.HasPrefix(t, "-") && len(t) > 1:
 			for j := 1; j < len(t); j++ {
 				f := t[j : j+1]
 				switch {
-				case in.unsafe["-"+f]:
-					return -1, false, false
 				case strings.Contains(in.code, f):
-					if j < len(t)-1 {
-						return -1, false, false // code joined to its option: read it the strict way
+					if j < len(t)-1 || i+1 >= len(args) {
+						return -1, false, false // code joined to its option, or none
 					}
-					if i+1 < len(args) {
-						return i + 1, false, true
-					}
-					return -1, false, false
+					code = i + 1
 				case name == "perl" && f == "i":
 					j = len(t) // the rest is -i's extension
 				case strings.Contains(in.values, f):
@@ -110,44 +135,186 @@ func codeOf(name string, args []shWord) (code int, stdin, ok bool) {
 						i++ // its value is the next word
 					}
 					j = len(t)
+				case !strings.Contains(in.plain, f):
+					return -1, false, false
 				}
 			}
-			continue
+			if code >= 0 {
+				i++ // past the code
+			}
+		case awk:
+			code = i // the first other word is awk's program
+		default:
+			return -1, false, false // a script file, whose code the guard can't see
 		}
-		// The first other word: awk's program, or the interpreter's script
-		// file, whose code the guard can't see.
-		if awk {
-			return i, false, true
-		}
-		return -1, false, false
 	}
-	return -1, in.stdin, in.stdin
+	switch {
+	case code >= 0:
+		return code, false, true
+	case in.stdin:
+		return -1, true, true
+	}
+	return -1, false, false
 }
 
-// execLike reports whether code can run a program: a call that runs one
-// (system, exec, popen, spawn, a backtick, a pipe to or from a command), a
-// module that does (subprocess, child_process, pty, ctypes), or a way to
-// reach one by a name it builds (getattr, __import__, eval, require).
-func execLike(code string) bool {
-	return execCall.MatchString(code) || execUse.MatchString(code) || newFunction.MatchString(code) || execImport.MatchString(code)
-}
-
-// execImport is a python import of what runs a program, under any name:
-// from os import system as s.
-var execImport = regexp.MustCompile(`(?i)\bfrom\s+(?:os|posix|nt|pty|subprocess|commands)\s+import\b|\bimport\b[^\n;]*\b(?:system|popen[0-9]?|spawn[a-z]*|exec[a-z]*|fork[a-z]*)\b`)
-
-const execNames = `system|popen[0-9]?|spawn[a-z]*|posix_spawnp?|exec|exec[lv]p?e?|execsync|execfile(?:sync)?|spawnsync|fork|forkpty|passthru|shell_exec|proc_open|pcntl_[a-z_]+|readpipe|getoutput|getstatusoutput|check_output|check_call|doshellscript|eval|instance_eval|class_eval|module_eval|__import__|getattr|attrgetter|methodcaller|require|import|send|public_send|__send__|const_get|method|syscall|dlopen`
-
-// newFunction is JavaScript's Function, which makes code of a string.
-var newFunction = regexp.MustCompile(`\bFunction\s*\(`)
-
+// perl code that runs and loads nothing: substitutions (s/a/b/, with no e
+// flag, which would run the replacement) and print if /a/, split by ;.
+// Nothing in a pattern or a replacement may run code: no ${...} or
+// @{...}, no subscript after a variable, no ->, no (?{...}), no backtick.
 var (
-	// execCall is one of execNames called, or reached as an attribute:
-	// os.system(, system "x", exec('x'), o.popen, require('x').
-	execCall = regexp.MustCompile(`(?i)(?:\.\s*(?:` + execNames + `)\b|\b(?:` + execNames + `)\s*[(\["'$@` + "`" + `]|\b(?:system|exec|spawn)\s+["'$@])`)
-	// execUse is a backtick, perl's qx and ruby's %x, a pipe to or from a
-	// command in a string (open(F, "| cmd"), print | "cmd", "cmd" |
-	// getline), gawk's coprocess and @load, or a module that runs
-	// programs.
-	execUse = regexp.MustCompile("(?i)`" + `|\bqx\s*[^\w\s]|%x\s*[^\w\s]|["']\s*\||\|\s*["']|\|&|@load\b|\bgetline\b|\b(?:subprocess|child_process|pty|ctypes|cffi|ffi|importlib|builtins|__builtins__|__dict__|sys\.modules|pickle|marshal|runpy|open[23]|ipc::\w+|processbuilder|runtime\.getruntime|process\.binding|process\.dlopen|do\s+shell\s+script)\b`)
+	perlShape = regexp.MustCompile(`(?s)^\s*(?:` + perlStatement + `\s*;\s*)*` + perlStatement + `\s*;?\s*$`)
+	perlRuns  = regexp.MustCompile("[$@]#?[A-Za-z0-9_:]*\\s*[\\[{]|\\(\\?\\??\\{|\\(\\*\\{|->|`")
 )
+
+const (
+	perlBody      = `(?:\\.|[^/\\])*`
+	perlStatement = `(?:s/` + perlBody + `/` + perlBody + `/[gimsx]*|print\s+(?:if|unless)\s+/` + perlBody + `/[imsx]*)`
+)
+
+func perlInert(code string) bool {
+	return perlShape.MatchString(code) && !perlRuns.MatchString(code)
+}
+
+// awk code that runs nothing: one pattern, alone or printing fields
+// (/a/, /a/ { print $1 }).
+var awkShape = regexp.MustCompile(`^\s*/(?:\\.|[^/\\\n])*/\s*(?:\{\s*print(?:\s+\$[0-9]+(?:\s*,\s*\$[0-9]+)*)?\s*;?\s*\})?\s*$`)
+
+func awkInert(code string) bool { return awkShape.MatchString(code) }
+
+// python code that runs and loads nothing. Past its strings and comments
+// (what a string says is data), it may hold no import, no def, class or
+// lambda, no name with __ in it, and no call but the few in pythonCalls
+// and pythonMethods, which read and write files and text and call nothing
+// they're given. Those names may only be called, so none can be given
+// another meaning. With no import, no module that runs a program can be
+// reached.
+var (
+	pythonCalls = setOf("open", "print", "len", "str", "int", "repr", "range", "enumerate", "list", "dict", "set", "tuple", "bool", "sum", "any", "all", "zip", "reversed")
+	// pythonMethods are called after a dot.
+	pythonMethods = setOf("read", "readlines", "write", "writelines", "close", "replace", "split", "splitlines", "join", "strip", "lstrip", "rstrip",
+		"startswith", "endswith", "lower", "upper", "find", "rfind", "count", "index", "format", "append", "extend", "insert", "pop", "get", "items", "keys", "values", "encode", "decode")
+	// pythonBefore are the keywords a ( may follow without being a call.
+	pythonBefore = setOf("if", "elif", "else", "in", "not", "and", "or", "is", "return", "assert", "while", "for", "with", "del", "yield", "except")
+	// pythonNever: what loads or makes code, and open's opener, which it
+	// calls.
+	pythonNever = setOf("import", "exec", "def", "class", "lambda", "opener")
+	// pythonPrefixes are the letters a plain string may start with. An
+	// f-string holds code.
+	pythonPrefixes = setOf("", "r", "u", "b", "br", "rb")
+)
+
+func pythonInert(code string) bool {
+	skeleton, ok := pythonSkeleton(code)
+	if !ok || strings.Contains(skeleton, "__") || strings.ContainsAny(skeleton, "@`$\\") || strings.Contains(skeleton, ":=") {
+		return false
+	}
+	// Its tokens: names, numbers, a " for each string, and every other
+	// byte alone.
+	type token struct {
+		text string
+		name bool
+	}
+	var tokens []token
+	for i := 0; i < len(skeleton); {
+		c := skeleton[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\n':
+			i++
+		case pythonNameByte(c):
+			k := i
+			for k < len(skeleton) && pythonNameByte(skeleton[k]) {
+				k++
+			}
+			tokens = append(tokens, token{skeleton[i:k], c < '0' || c > '9'})
+			i = k
+		default:
+			tokens = append(tokens, token{skeleton[i : i+1], false})
+			i++
+		}
+	}
+	for i, t := range tokens {
+		var prev, next token
+		if i > 0 {
+			prev = tokens[i-1]
+		}
+		if i+1 < len(tokens) {
+			next = tokens[i+1]
+		}
+		method := prev.text == "."
+		switch {
+		case t.text == "(":
+			// A call, unless it follows nothing that can be called.
+			switch {
+			case prev.name:
+				before := i > 1 && tokens[i-2].text == "."
+				if !(before && pythonMethods[prev.text]) && !(!before && (pythonCalls[prev.text] || pythonBefore[prev.text])) {
+					return false
+				}
+			case prev.text != "" && (pythonNameByte(prev.text[0]) || strings.ContainsAny(prev.text, `)]}"`)):
+				return false
+			}
+		case !t.name:
+		case pythonNever[t.text]:
+			return false
+		case method && pythonMethods[t.text], !method && pythonCalls[t.text]:
+			// Only ever called: never set, passed on or given a new meaning.
+			if next.text != "(" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func pythonNameByte(c byte) bool {
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+// pythonSkeleton is python code with each plain string as one " and no
+// comments. It reports false for code it can't read for certain: an
+// f-string or a prefix it doesn't know, a string with no end, a
+// backslash outside a string, or a byte outside plain ASCII there (python
+// reads other letters as the plain ones they look like).
+func pythonSkeleton(code string) (string, bool) {
+	var out []byte
+	for i := 0; i < len(code); {
+		c := code[i]
+		switch {
+		case c == '#':
+			for i < len(code) && code[i] != '\n' {
+				i++
+			}
+		case c == '\'' || c == '"':
+			k := len(out)
+			for k > 0 && pythonNameByte(out[k-1]) {
+				k--
+			}
+			if !pythonPrefixes[strings.ToLower(string(out[k:]))] {
+				return "", false
+			}
+			out = out[:k]
+			quote := code[i : i+1]
+			if strings.HasPrefix(code[i:], quote+quote+quote) {
+				quote += quote + quote
+			}
+			j := i + len(quote)
+			for !strings.HasPrefix(code[min(j, len(code)):], quote) {
+				switch {
+				case j >= len(code), code[j] == '\n' && len(quote) == 1:
+					return "", false
+				case code[j] == '\\':
+					j++
+				}
+				j++
+			}
+			out = append(out, '"')
+			i = j + len(quote)
+		case c == '\n' || c == '\t' || c >= ' ' && c < 0x7f && c != '\\':
+			out = append(out, c)
+			i++
+		default:
+			return "", false
+		}
+	}
+	return string(out), true
+}

@@ -295,6 +295,12 @@ func TestTheGuardsRolesAndRules(t *testing.T) {
 	// Review of 0.2.2 (L3): by a full path, it must be cadrei.
 	blocked(member, "default", `/tmp/x/cadrei answer 7f3 yes`, memberAnswerRefused)
 	blocked("", "default", `/tmp/x/cadrei answer 7f3 yes`, "Run cadrei answer <code> <choice> with cadrei by its name, so cadrei can ask you.")
+	// Review of 0.2.3 PR F (L3): cadrei with a command the guard can't
+	// read could be cadrei answer with no ask, in the orchestrator too.
+	for _, form := range []string{`cadrei {answer,7f3} yes`, `cadrei [a]nswer 7f3 yes`, `x=ans; cadrei ${x}wer 7f3 yes`} {
+		blocked(member, "default", form, opaqueRefused)
+		blocked("", "default", form, opaqueOrchestratorRefused)
+	}
 	// A listing that runs into something else isn't the listing.
 	blocked("", "default", `cadrei answer | cat`, strictRefused)
 	blocked(member, "default", `cadrei answer zz9 yes`, memberAnswerRefused)

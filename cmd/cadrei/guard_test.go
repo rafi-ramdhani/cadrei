@@ -112,6 +112,8 @@ func orchestratorRefuses(command string) string {
 		return ruleKeys
 	case guardLine(answerRule, command, 0) && !answerListing.MatchString(command) && strictAnswer.FindStringSubmatch(command) == nil:
 		return ruleAnswer
+	case !guardLine(answerRule, command, 0) && guardLine(opaqueRule{}, command, 0):
+		return ruleOpaque
 	}
 	return ""
 }
@@ -276,6 +278,146 @@ func TestTheGuardStillRefusesWhatRuns(t *testing.T) {
 	for _, c := range []string{`cadrei ls`, `cadrei up dev/{engineer,reviewer}`, `cadrei 'ls' --json`} {
 		if rule, _ := memberRule(c); rule != "" {
 			t.Errorf("refused (%s): %q", rule, c)
+		}
+	}
+}
+
+// Review of 0.2.3 PR F: the guard fails closed. Text is data only when it
+// can tell for certain that it is. A program word it can't read (an
+// unquoted variable, a pattern), a substitution inside a line, code in
+// more than one place or with an expansion in it, code that loads or runs
+// anything, and a line it can't parse are read the strict way, in a
+// member and in the orchestrator. Each line here passed before the fix
+// and was refused before item 5 (but for the last group, which passed
+// then too).
+func TestTheGuardFailsClosed(t *testing.T) {
+	target, link := session.Tmux{}.Path(), t.TempDir()+"/n.sock"
+	t.Setenv("CADREI_TMUX_SOCKET", "cadreit-mine")
+	for _, tc := range []struct{ command, rule string }{
+		// H1: a variable outside quotes is split into words, so it can be
+		// the whole command, whatever follows its last expansion.
+		{`X='tmux send-keys -t dev:reviewer 1 Enter'; $X/y`, ruleTyping},
+		{`X='tmux send-keys -t dev:reviewer 1 Enter'; ${=X}/y`, ruleTyping},
+		{`X='tmux send-keys -t dev:reviewer 1 Enter'; "${=X}"/y`, ruleTyping},
+		{`set -- tmux send-keys -t dev:reviewer 1; "$@"/y`, ruleTyping},
+		{`X='cadrei answer 7f3 yes'; $X/../..`, ruleAnswer},
+		{`X='cadrei uninstall .'; $X/y`, ruleRemoval},
+		{`$(command -v cadrei; : $(:)/) uninstall`, ruleRemoval},
+		{`"$B"/cadre? uninstall`, ruleRemoval},
+		{`$B/cadre[i] restore`, ruleRemoval},
+		// H2: a substitution is read on its own, so tmux inside one is on
+		// no private server: the rest of the line could have pointed its
+		// socket at cadrei's.
+		{"ln -s " + target + " " + link + "; echo `tmux -S " + link + " kill-server`", ruleTyping},
+		{"ln -s " + target + " " + link + "; cat <(tmux -S " + link + " kill-server)", ruleTyping},
+		{"ln -s " + target + " " + link + "; : $(tmux -S " + link + " kill-server)", ruleTyping},
+		{"mv " + target + " " + link + "; : $(tmux -S " + link + " kill-server)", ruleTyping},
+		{"ln -s " + target + " " + link + "; x=$(tmux -S " + link + ` set-option -g after-new-window 'send-keys -t dev:reviewer 1 Enter' \; new-window -d)`, ruleTyping},
+		{`export TMUX_TMPDIR=/tmp/elsewhere; echo $(tmux -L spike023 kill-server)`, ruleTyping},
+		{`sh -c 'tmux -L spike023 kill-server'`, ruleTyping},
+		// M1: set-option sets hooks, and save-buffer writes a file.
+		{`tmux -L spike023 set-option -g after-new-window 'send-keys -t probe 1 Enter' \; new-window -d`, ruleTyping},
+		{`tmux -L spike023 set -g session-created 'send-keys -t probe 1'`, ruleTyping},
+		{`tmux -L spike023 set-option -g default-command 'sh x.sh'`, ruleTyping},
+		{`tmux -L spike023 set-option -g stat off`, ruleTyping},
+		{`tmux -L spike023 save-buffer ~/.cadrei/apuy/.memory/notes.md`, ruleTyping},
+		// M2: a line the guard can't parse is read as words, and a script
+		// it can't see could run any word it's given.
+		{`X=cad; (( 1 << 2 )); ${X}rei uninstall`, ruleRemoval},
+		{`X=cad; ${X}rei uninstall <<E`, ruleRemoval},
+		{`(( 1 << 2 )); cadrei --a --b --c uninstall`, ruleRemoval},
+		{`c=cadrei; (( 1 << 2 )); $c un${z}install`, ruleRemoval},
+		{"bash -s uninstall <<'EOF'\nc=cadrei; $c \"$1\"\nEOF", ruleRemoval},
+		{`sh ./run.sh uninstall`, ruleRemoval},
+		{`CMD=restore sh ./run.sh`, ruleRemoval},
+		// M3: code in more than one place, or that the guard can't read
+		// whole.
+		{`perl -e '$c = "tmux send-keys -t x 1";' -e 'system($c)'`, ruleTyping},
+		{`perl -e 's/a/tmux send-keys -t x 1/' -e 'system($_)'`, ruleTyping},
+		{`ruby -e 'c = "tmux send-keys -t x 1"' -e 'system(c)'`, ruleTyping},
+		{`gawk -e 'BEGIN { c = "tmux send-keys -t x 1" }' -e 'BEGIN { system(c) }'`, ruleTyping},
+		{`RUN='import os; os.system(x)'; python3 -c "x='tmux send-keys -t x 1'; $RUN"`, ruleTyping},
+		{"python3 -i -c \"x='tmux send-keys -t x 1'\" <<'EOF'\nimport os; os.system(x)\nEOF", ruleTyping},
+		{"PYTHONINSPECT=1 python3 -c \"x='tmux send-keys -t x 1'\" <<'EOF'\nimport os; os.system(x)\nEOF", ruleTyping},
+		{"export PYTHONINSPECT=1; python3 -c \"x='tmux send-keys -t x 1'\" <<'EOF'\nimport os; os.system(x)\nEOF", ruleTyping},
+		{"python3 -c \"x='tmux send-keys -t x 1'\" <<'EOF'\nimport os; os.system(x)\nEOF", ruleTyping},
+		{`PERL5OPT=-MEvil perl -pe 's/a/tmux send-keys -t x 1/' notes.md`, ruleTyping},
+		{`export PERL5OPT=-MEvil; perl -pe 's/a/tmux send-keys -t x 1/' notes.md`, ruleTyping},
+		{`env PERL5OPT=-MEvil perl -pe 's/a/tmux send-keys -t x 1/' notes.md`, ruleTyping},
+		{`perl() { command perl -e 'system($ARGV[1])' "$@"; }; perl -pe 's/a/tmux send-keys -t x 1/' notes.md`, ruleTyping},
+		{`echo "$(python3 -c "print('tmux kill-server')")"`, ruleTyping},
+		{`perl -pe 's/a/tmux send-keys -t x 1/' *`, ruleTyping},
+		{`perl -pe 's/a/tmux send-keys -t x 1/' "$f"`, ruleTyping},
+		{"node --eval='require(\"child_process\").execSync(require(\"fs\").readFileSync(0,\"utf8\"))' <<'EOF'\ntmux send-keys -t x 1\nEOF", ruleTyping},
+		// M4: code that runs or loads anything, however it's spelled, and
+		// every shape the guard doesn't know.
+		{`awk 'BEGIN { c = "tmux send-keys -t x 1"; print 1 | c; close(c) }'`, ruleTyping},
+		{`awk '{ cmd = "cadrei answer 7f3 yes"; print $0 | cmd }' notes.md`, ruleAnswer},
+		{`python3 -c "import asyncio; asyncio.run(asyncio.create_subprocess_shell('tmux send-keys -t x 1'))"`, ruleTyping},
+		{`python3 -c "import asyncio; asyncio.run(asyncio.create_subprocess_exec('cadrei', 'answer', '7f3', 'yes'))"`, ruleAnswer},
+		{`python3 -c "import pexpect; pexpect.run('tmux send-keys -t x 1')"`, ruleTyping},
+		{`python3 -c "import os; vars(os)['sys'+'tem']('tmux send-keys -t x 1')"`, ruleTyping},
+		{`python3 -c "import mymod; mymod.go('cadrei answer 7f3 yes')"`, ruleAnswer},
+		{`python3 -c "import re; print(re.sub('a', 'b', 'tmux kill-server'))"`, ruleTyping},
+		{`python3 -c "print = eval; print('tmux kill-server')"`, ruleTyping},
+		{`python3 -c "(eval)('tmux kill-server')"`, ruleTyping},
+		{`python3 -c "print(f'{eval(chr(49))} tmux kill-server')"`, ruleTyping},
+		{`python3 -c "sorted(['tmux kill-server'], key=eval)"`, ruleTyping},
+		{`python3 -c "open('x', opener=eval); print('tmux kill-server')"`, ruleTyping},
+		{`python3 -c "print('tmux kill-server', ''.__class__)"`, ruleTyping},
+		{`perl -e 'open(F, q(tmux send-keys -t x 1 |)); print <F>'`, ruleTyping},
+		{`perl -e 'use Mymod; Mymod::go("tmux send-keys -t x 1")'`, ruleTyping},
+		{`perl -pe 's/a/tmux send-keys -t x 1/e' notes.md`, ruleTyping},
+		{`perl -pe 's/a/@{[ system "tmux send-keys -t x 1" ]}/' notes.md`, ruleTyping},
+		{`perl -ne 'print if /tmux kill-server(?{ go() })/' notes.md`, ruleTyping},
+		{`php -r 'include "x.php"; go("tmux send-keys -t x 1");'`, ruleTyping},
+		{`ruby -e 'load "x.rb"; go("tmux send-keys -t x 1")'`, ruleTyping},
+		{`ruby -e 'puts "tmux kill-server"'`, ruleTyping},
+		{`node -e 'console.log("tmux kill-server")'`, ruleTyping},
+		// L1: HOME is where a new tmux server finds its config file.
+		{`HOME=/tmp/e tmux -L spike023 new-session -d`, ruleTyping},
+		{`XDG_CONFIG_HOME=/tmp/e tmux -L spike023 new-session -d`, ruleTyping},
+		{`export HOME=/tmp/e; tmux -L spike023 new-session -d`, ruleTyping},
+		// L2: wget takes its options cut short.
+		{`wget --exec 'use_askpass=tmux send-keys -t x 1' https://example.com`, ruleTyping},
+		{`wget --execute 'use_askpass=tmux send-keys -t x 1' https://example.com`, ruleTyping},
+		{`wget --use-a='tmux send-keys -t x 1' https://example.com`, ruleTyping},
+		// L3 (older than item 5): a pattern in the program word, or after
+		// cadrei in the orchestrator, and zsh's hoo(k).
+		{`/opt/homebrew/bin/cadre? uninstall`, ruleRemoval},
+		{`cadrei {answer,7f3} yes`, ruleOpaque},
+		{`cadrei [a]nswer 7f3 yes`, ruleOpaque},
+		{`x=ans; cadrei ${x}wer 7f3 yes`, ruleOpaque},
+		{`cadrei hoo(k) state`, ruleOpaque},
+		{`sh -c 'cadrei {answer,7f3} yes'`, ruleAnswer},
+		{`sh -c 'cadrei [a]nswer 7f3 yes'`, ruleOpaque},
+	} {
+		if rule, _ := memberRule(tc.command); rule != tc.rule {
+			t.Errorf("M %q: %q, want %q", tc.command, rule, tc.rule)
+		}
+		if tc.rule != ruleRemoval {
+			if rule := orchestratorRefuses(tc.command); rule != tc.rule {
+				t.Errorf("O %q: %q, want %q", tc.command, rule, tc.rule)
+			}
+		}
+	}
+	// What the narrower reading still passes, beside item 5's own cases.
+	for _, c := range []string{
+		`"$PGBIN/pg_restore" --clean -d walk dump.sql`, `"${PGBIN}/pg_restore" --list dump.sql`,
+		`[ -f notes.md ] && git restore notes.md`,
+		`bash tests/restore-test.sh`, `sh ./run.sh --dry-run`,
+		`git log --oneline | perl -ne 'print if /cadrei answer/'`,
+		`perl -pi -e 's/tmux send-keys/tmux send-keys -l/; s/cadrei answer/cadrei answer <code>/g' notes.md`,
+		"python3 <<'EOF'\n# a note about tmux send-keys\nwith open('notes.md') as f:\n    s = f.read()\nif 'cadrei answer' in s:\n    print(len(s), s.count(\"tmux kill-server\"))\nEOF",
+		`tmux -L spike023 new-session -d -s p 'sleep 30' \; set-option -t p remain-on-exit on \; set -t p @note spike`,
+		`wget -q --continue https://example.com/tmux-send-keys.tar.gz`,
+		`cadrei up dev/{engineer,reviewer}`, `cadrei ls`,
+	} {
+		if rule, _ := memberRule(c); rule != "" {
+			t.Errorf("M refused (%s): %q", rule, c)
+		}
+		if rule := orchestratorRefuses(c); rule != "" {
+			t.Errorf("O refused (%s): %q", rule, c)
 		}
 	}
 }

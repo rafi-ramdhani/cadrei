@@ -15,9 +15,12 @@ import (
 // disk doesn't count it. Text that only goes to a program that never runs
 // it (a heredoc to cat, grep's pattern, gh's or git commit's message) is
 // passed over, and so is a word alone (restore in a file name). Text a
-// shell, eval or another program could run is read too, and a line it
-// can't read whole is read the blunt way, for cadrei's program (or an
-// expansion) followed by the command.
+// shell, eval or another program could run is read too. A line it can't
+// read whole is read the blunt way, as words: the command, with cadrei's
+// program or anything that could hide it. A line that hands a shell a
+// script the guard can't see is read for cadrei's program (or an
+// expansion) followed by the command, and for the command among the words
+// the script gets.
 func removesCrews(command string) bool { return guardLine(removalRule, command, 0) }
 
 // guardRule is one thing the guard looks for in a command line, as
@@ -32,9 +35,15 @@ type guardRule interface {
 	// mentions reports whether text that may become code (fed to a shell,
 	// or behind a program that is an expansion) names it.
 	mentions(text string) bool
-	// blunt reads a line the guard can't read as commands, or one that
-	// hands a shell a script file it can't see.
+	// blunt reads a line the guard can't read as commands.
 	blunt(text string) bool
+}
+
+// unseenRule is a rule with a reading of its own for a line that hands a
+// shell a script file the guard can't see. The others read that line the
+// blunt way.
+type unseenRule interface {
+	unseen(text string) bool
 }
 
 // writeRule is a rule about what a command writes, which it checks even
@@ -62,7 +71,7 @@ func guardLine(rule guardRule, text string, depth int) bool {
 			return true
 		}
 	}
-	whole := &lineText{rule: rule, text: text}
+	whole := &lineText{rule: rule, text: text, depth: depth, shell: &line}
 	for _, pipe := range line.pipes {
 		fed := false
 		for _, c := range pipe {
@@ -78,13 +87,17 @@ func guardLine(rule guardRule, text string, depth int) bool {
 	return false
 }
 
-// lineText is a whole line, read the blunt way at most once, however many
-// of its commands ask.
+// lineText is a whole line, read as words at most once, however many of
+// its commands ask. depth is how far inside the command line it is: 0 for
+// the line itself, more for a substitution or a shell's code in it, which
+// the guard reads on its own, without the rest.
 type lineText struct {
-	rule                   guardRule
-	text                   string
-	mention, bluntly       bool
-	readMention, readBlunt bool
+	rule                    guardRule
+	text                    string
+	depth                   int
+	shell                   *shLine
+	mention, unseenly       bool
+	readMention, readUnseen bool
 }
 
 func (l *lineText) mentions() bool {
@@ -94,11 +107,50 @@ func (l *lineText) mentions() bool {
 	return l.mention
 }
 
-func (l *lineText) blunt() bool {
-	if !l.readBlunt {
-		l.bluntly, l.readBlunt = l.rule.blunt(l.text), true
+// unseen reads a line that hands a shell a script file the guard can't
+// see.
+func (l *lineText) unseen() bool {
+	if !l.readUnseen {
+		if u, ok := l.rule.(unseenRule); ok {
+			l.unseenly = u.unseen(l.text)
+		} else {
+			l.unseenly = l.rule.blunt(l.text)
+		}
+		l.readUnseen = true
 	}
-	return l.bluntly
+	return l.unseenly
+}
+
+// shellState are the shell's own commands that change what a later
+// command on the line gets or is: its environment, its options, an alias
+// or a function, or a file's commands.
+var shellState = setOf("export", "declare", "typeset", "local", "readonly", "set", "setopt", "unsetopt", "shopt", "source", ".", "eval",
+	"alias", "unalias", "unset", "enable", "emulate", "autoload", "function", "functions", "trap", "hash",
+	"for", "select", "read", "getopts", "mapfile", "readarray", "let")
+
+// settled reports whether the guard read the whole command line, and
+// nothing on it changes what a program on it gets from the shell: it is
+// no substitution's or shell's code (whose line the guard can't see from
+// there), and no command on it sets a variable, is one of shellState or
+// a program that runs another (env, exec), or makes a function.
+func (l *lineText) settled() bool {
+	if l.depth > 0 || l.shell == nil || l.shell.defines {
+		return false
+	}
+	for _, pipe := range l.shell.pipes {
+		for _, c := range pipe {
+			for _, w := range c.words {
+				name := wordName(w)
+				if assignment.MatchString(w.text) || shellState[name] || runsAnother[name] {
+					return false
+				}
+				if !shKeywords[name] {
+					break // the command's program: the rest are its arguments
+				}
+			}
+		}
+	}
+	return true
 }
 
 // guardCommand checks one command of a pipeline for rule: fed is whether
@@ -157,9 +209,11 @@ func guardCommand(rule guardRule, c *shCommand, fed bool, line *lineText, depth 
 	}
 	prog, name := words[p], wordName(words[p])
 	// A program that is itself an expansion, such as $(printf 'cadrei
-	// uninstall'), could be anything the line spells. One whose last path
-	// part is written out ("$PGBIN/pg_restore") is that program.
-	unknown := nameExpands(prog)
+	// uninstall'), could be anything the line spells, and so could one the
+	// shell expands as a pattern (cadre?). One whose last path part is
+	// written out after a variable in double quotes ("$PGBIN/pg_restore")
+	// is that program.
+	unknown := nameExpands(prog) || namePattern(prog)
 	if unknown && line.mentions() {
 		return true
 	}
@@ -169,18 +223,20 @@ func guardCommand(rule guardRule, c *shCommand, fed bool, line *lineText, depth 
 	if rule.runs(c, words, p, fed, line) {
 		return true
 	}
-	// Code in an argument or on stdin. An interpreter's own code counts
-	// only where it can run a program, for the rules about what runs (a
-	// write is a write, run or not).
-	code, stdinCode, read := codeOf(name, words[p+1:])
-	gated := read && !writing && !unknown
+	// Code in an argument or on stdin. An interpreter's own code that the
+	// guard can read whole, and that can run or load nothing, is data for
+	// the rules about what runs (a write is a write, run or not).
+	code, stdinCode := -1, false
+	if !writing && !unknown {
+		code, stdinCode = plainCode(c, words, p, line)
+	}
 	for i, w := range words {
-		if rule.calls(w.text) && !(gated && i == p+1+code && !execLike(w.text)) {
+		if rule.calls(w.text) && !(code >= 0 && i == p+1+code) {
 			return true
 		}
 	}
-	for k, in := range c.input {
-		if rule.calls(in) && !(gated && stdinCode && c.literal[k] && !execLike(in)) {
+	for _, in := range c.input {
+		if rule.calls(in) && !stdinCode {
 			return true
 		}
 	}
@@ -210,7 +266,7 @@ func guardCommand(rule guardRule, c *shCommand, fed bool, line *lineText, depth 
 		}
 		return guardLine(rule, strings.Join(code, " "), depth+1)
 	case name == "source" || name == ".":
-		return len(words) > p+1 && line.blunt()
+		return len(words) > p+1 && unseenScript(rule, c, line)
 	case shells[name] || unknown:
 		return shellRuns(rule, c, words[p+1:], fed, line, depth)
 	}
@@ -218,7 +274,7 @@ func guardCommand(rule guardRule, c *shCommand, fed bool, line *lineText, depth 
 }
 
 // shellRuns checks what a shell runs: its -c code, a script file (which
-// the guard can't see, so the line is read the blunt way), or its stdin.
+// the guard can't see: unseenScript), or its stdin.
 func shellRuns(rule guardRule, c *shCommand, args []shWord, fed bool, line *lineText, depth int) bool {
 	code := false
 	for _, a := range args {
@@ -231,10 +287,10 @@ func shellRuns(rule guardRule, c *shCommand, args []shWord, fed bool, line *line
 		if code {
 			return guardLine(rule, a.text, depth+1)
 		}
-		return line.blunt()
+		return unseenScript(rule, c, line)
 	}
 	if c.fromFile {
-		return line.blunt()
+		return unseenScript(rule, c, line)
 	}
 	// Its heredocs are read as its code, as the shell reads them; what a
 	// pipe feeds it, the guard can't read, so a mention there counts.
@@ -244,6 +300,19 @@ func shellRuns(rule guardRule, c *shCommand, args []shWord, fed bool, line *line
 		}
 	}
 	return fed
+}
+
+// unseenScript reads a command that hands a shell a script the guard
+// can't see (sh run.sh, bash -s, source x, sh < file): the script could
+// run any word the command gives it, so one that names what rule looks
+// for counts, and so does the line, read as the rule reads such a line.
+func unseenScript(rule guardRule, c *shCommand, line *lineText) bool {
+	for _, w := range c.words {
+		if rule.mentions(w.text) {
+			return true
+		}
+	}
+	return line.unseen()
 }
 
 // codeFlag reports whether a shell's options, the words before its first
@@ -331,7 +400,7 @@ func (opaqueRule) runs(c *shCommand, words []shWord, p int, fed bool, line *line
 
 // opaqueText is cadrei followed by an expansion or a pattern, in code
 // another program runs.
-var opaqueText = regexp.MustCompile(`(?i)(^|[^a-z0-9_./-])(cadrei|cadre)["']?\s+["']?(\$[({a-z_0-9@*#?!"-]|` + "`" + `|[a-z0-9_-]*[{*?\[])`)
+var opaqueText = regexp.MustCompile(`(?i)(^|[^a-z0-9_./-])(cadrei|cadre)["']?\s+["']?(\$[({a-z_0-9@*#?!"-]|` + "`" + `|[a-z0-9_-]*[{*?\[]|[a-z0-9_-]+\([^)])`)
 
 func (opaqueRule) calls(text string) bool    { return opaqueText.MatchString(text) }
 func (opaqueRule) mentions(text string) bool { return opaqueText.MatchString(text) }
@@ -369,6 +438,7 @@ var (
 	ghRuns = setOf("alias", "extension", "ext")
 
 	assignment    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+?=`)
+	plainName     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	guardDuration = regexp.MustCompile(`^[0-9.]+[smhd]?$`)
 )
 
@@ -458,9 +528,18 @@ func inert(name string, args []shWord) bool {
 		}
 	case "wget":
 		for _, a := range args {
-			if b := a.bare; b == "-e" || strings.HasPrefix(b, "--execute") || strings.HasPrefix(b, "--use-askpass") || strings.HasPrefix(b, "--config") ||
-				(strings.HasPrefix(b, "-") && !strings.HasPrefix(b, "--") && strings.Contains(b, "e")) {
+			b := a.bare
+			if strings.HasPrefix(b, "-") && !strings.HasPrefix(b, "--") && strings.Contains(b, "e") {
 				return false
+			}
+			// A long option, in full or cut short, as wget takes any start
+			// of one that no other option shares.
+			if opt, _, _ := strings.Cut(b, "="); len(opt) > 2 && strings.HasPrefix(opt, "--") {
+				for _, runs := range []string{"--execute", "--use-askpass", "--config"} {
+					if strings.HasPrefix(runs, opt) || strings.HasPrefix(opt, runs) {
+						return false
+					}
+				}
 			}
 		}
 	case "git":
@@ -486,17 +565,27 @@ func inert(name string, args []shWord) bool {
 	return true
 }
 
-// nameExpands reports whether a word's last path part, as a program's
-// name, holds an expansion: $c and ${x}rei do, "$PGBIN/pg_restore" doesn't.
+// nameExpands reports whether a word, as a program's name, could be
+// anything its expansions spell: $c and ${x}rei could. "$PGBIN/pg_restore"
+// couldn't: a variable in double quotes is part of one word, and the last
+// path part is written out after it. Outside quotes the shell splits a
+// variable into words ($X/y runs X's words), so that one is unknown, as is
+// any other expansion ($(...), "$@", ${=x}), or a pattern beside it.
 func nameExpands(w shWord) bool {
 	if !w.expands {
 		return false
 	}
-	spans := anyExpansion.FindAllStringIndex(w.text, -1)
-	if len(spans) == 0 {
-		return true // one the guard spells differently ($'\x..'): unknown
+	return w.loose || w.pattern || !strings.Contains(w.text[w.tail:], "/")
+}
+
+// namePattern reports whether a program word's last path part holds a
+// pattern the shell expands (cadre?, cadre[i], {cadrei,}): the guard
+// can't know which program that names.
+func namePattern(w shWord) bool {
+	if !w.pattern || w.text == "[" {
+		return false
 	}
-	return !strings.Contains(w.text[spans[len(spans)-1][1]:], "/")
+	return strings.ContainsAny(w.text[strings.LastIndex(w.text, "/")+1:], "{*?[")
 }
 
 // wordName is a word as a program's name: its last path part, in lower case.
@@ -514,9 +603,6 @@ func isCadrei(w shWord) bool {
 
 // expansion is a shell expansion the guard can't know the value of.
 var expansion = regexp.MustCompile(`\$\{[^}]*\}|\$\([^)]*\)|\$[a-z_][a-z0-9_]*|\$[0-9@*#?$!-]|` + "`[^`]*`")
-
-// anyExpansion is expansion in text of any case.
-var anyExpansion = regexp.MustCompile("(?i)" + expansion.String())
 
 // guardWord is a word of a command line, as far as the blunt reading
 // reads one.
@@ -546,13 +632,37 @@ func readWords(text string, word *regexp.Regexp) []string {
 	return words
 }
 
-// blunt is the blunt reading, for text the guard can't read as commands,
-// or a line that hands a shell a script it can't see: one of the commands
-// after cadrei's program, by any path (calls), or right after an
-// expansion that could be the program ($c uninstall, `which cadrei`
-// restore). A word alone (a commit message's "restore", restore-test.sh,
-// pg_restore) is no command.
+// blunt is the blunt reading, for text the guard can't read as commands:
+// one of the commands, with cadrei's program by any path, or with
+// something that can hide the program's name: an expansion ($, a
+// backtick), or another shell, eval, source or xargs.
 func (r cadreiRule) blunt(text string) bool {
+	hides := strings.ContainsAny(text, "$`")
+	program, sub := false, false
+	for _, w := range bluntWords(text) {
+		switch {
+		case programs[w]:
+			program = true
+		case r.subs[w]:
+			sub = true
+		case bluntHides[w]:
+			hides = true
+		}
+	}
+	return sub && (program || hides)
+}
+
+// bluntHides: words that can hide the program's name, to the blunt
+// reading.
+var bluntHides = setOf("sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "source", "xargs", "exec", "env")
+
+// unseen reads a line that hands a shell a script the guard can't see,
+// for what the line itself runs: one of the commands after cadrei's
+// program, by any path (calls), or right after an expansion that could be
+// the program ($c uninstall, `which cadrei` restore). A word alone
+// elsewhere on the line (a commit message's "restore", restore-test.sh,
+// pg_restore) is no command. The words the script gets are unseenScript's.
+func (r cadreiRule) unseen(text string) bool {
 	if r.calls(text) {
 		return true
 	}
@@ -602,7 +712,9 @@ type (
 		bare    string // the same, without its expansions
 		quoted  bool   // part of it was quoted
 		expands bool   // it has an expansion, whose value the guard can't know
-		pattern bool   // it has an unquoted {, *, ? or [, which the shell can expand
+		pattern bool   // it has an unquoted {, *, ? or [, or a ( right after it, which the shell can expand
+		loose   bool   // one of its expansions can be more than part of one word: any but "$name", "${name}" or "$1" in double quotes
+		tail    int    // where its last expansion ends in text
 	}
 	shCommand struct {
 		words    []shWord
@@ -616,6 +728,9 @@ type (
 		// subs are the command and process substitutions, which run
 		// on their own.
 		subs []string
+		// defines: it makes a function (name() or the function keyword),
+		// which can stand in for any program after it.
+		defines bool
 	}
 )
 
@@ -631,17 +746,25 @@ func parseShell(s string) (shLine, bool) {
 		literal bool // a quoted delimiter: no expansions in the body
 	}
 	var (
-		line         shLine
-		pipe         []*shCommand
-		cmd          = &shCommand{}
-		text, bare   []byte
-		in, q, x, g  bool   // in a word, quoted, expands, a pattern
-		target       string // what the next word is for: a redirection's operator, or "" for an argument
-		docs         []doc
-		bad          bool
-		addc         = func(c byte) { text, bare, in = append(text, c), append(bare, c), true }
-		addq         = func(s string) { text, bare, in, q = append(text, s...), append(bare, s...), true, true }
-		addx         = func(s string) { text, in, x = append(text, s...), true, true }
+		line        shLine
+		pipe        []*shCommand
+		cmd         = &shCommand{}
+		text, bare  []byte
+		in, q, x, g bool   // in a word, quoted, expands, a pattern
+		l, dq       bool   // a loose expansion in the word; inside double quotes now
+		tail        int    // where the word's last expansion ends
+		target      string // what the next word is for: a redirection's operator, or "" for an argument
+		docs        []doc
+		bad         bool
+		addc        = func(c byte) { text, bare, in = append(text, c), append(bare, c), true }
+		addq        = func(s string) { text, bare, in, q = append(text, s...), append(bare, s...), true, true }
+		addx        = func(s string) { text, in, x, l = append(text, s...), true, true, true; tail = len(text) }
+		// addv adds a variable by its name: inside double quotes it is
+		// part of one word, whatever it holds.
+		addv = func(s string) {
+			text, in, x, l = append(text, s...), true, true, l || !dq
+			tail = len(text)
+		}
 		sub          = func(s string) { line.subs = append(line.subs, s) }
 		endWord      func()
 		endCmd       func()
@@ -654,9 +777,10 @@ func parseShell(s string) (shLine, bool) {
 		if !in {
 			return
 		}
-		w := shWord{text: string(text), bare: string(bare), quoted: q, expands: x, pattern: g}
+		w := shWord{text: string(text), bare: string(bare), quoted: q, expands: x, pattern: g, loose: l, tail: tail}
 		switch target {
 		case "":
+			line.defines = line.defines || len(cmd.words) == 0 && w.text == "function" && !q
 			cmd.words = append(cmd.words, w)
 		case "<<<":
 			cmd.input = append(cmd.input, w.text)
@@ -668,7 +792,7 @@ func parseShell(s string) (shLine, bool) {
 		case ">":
 			cmd.outputs = append(cmd.outputs, w)
 		}
-		text, bare, in, q, x, g, target = nil, nil, false, false, false, false, ""
+		text, bare, in, q, x, g, l, tail, target = nil, nil, false, false, false, false, false, 0, ""
 	}
 	endCmd = func() {
 		endWord()
@@ -732,7 +856,11 @@ func parseShell(s string) (shLine, bool) {
 				bad = true
 			}
 			line.subs = append(line.subs, subs...)
-			addx(s[i : i+end+1])
+			if plainName.MatchString(s[i+2 : i+end]) {
+				addv(s[i : i+end+1])
+			} else {
+				addx(s[i : i+end+1])
+			}
 			return i + end
 		case c == '\'':
 			// $'...': a backslash in it can spell any letter (\x75 is u).
@@ -757,9 +885,12 @@ func parseShell(s string) (shLine, bool) {
 			for k < len(s) && (s[k] == '_' || s[k] >= 'a' && s[k] <= 'z' || s[k] >= 'A' && s[k] <= 'Z' || s[k] >= '0' && s[k] <= '9') {
 				k++
 			}
-			addx(s[i:k])
+			addv(s[i:k])
 			return k - 1
-		case c >= '0' && c <= '9' || strings.IndexByte("@*#?$!-", c) >= 0:
+		case c >= '0' && c <= '9':
+			addv(s[i : i+2])
+			return i + 1
+		case strings.IndexByte("@*#?$!-", c) >= 0:
 			addx(s[i : i+2])
 			return i + 1
 		case c == '"':
@@ -838,6 +969,15 @@ func parseShell(s string) (shLine, bool) {
 				i++
 			}
 		case c == ';' || c == '&' || c == '|' || c == '(' || c == ')':
+			// A ( right after a word: name() makes a function, and any
+			// other (hoo(k) in zsh) is a pattern the shell expands.
+			if c == '(' && in {
+				if i+1 < len(s) && s[i+1] == ')' {
+					line.defines = true
+				} else {
+					g = true
+				}
+			}
 			endPipe()
 		case c == '<' || c == '>':
 			i = redirect(i)
@@ -849,7 +989,7 @@ func parseShell(s string) (shLine, bool) {
 			addq(s[i+1 : i+1+end])
 			i += end + 1
 		case c == '"':
-			in, q = true, true
+			in, q, dq = true, true, true
 			k := i + 1
 			for ; k < len(s) && s[k] != '"'; k++ {
 				switch s[k] {
@@ -866,6 +1006,7 @@ func parseShell(s string) (shLine, bool) {
 					addc(s[k])
 				}
 			}
+			dq = false
 			if k >= len(s) {
 				return line, false
 			}
