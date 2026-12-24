@@ -892,6 +892,38 @@ func TestTheHistoryAfterNotesSetAside(t *testing.T) {
 	}
 }
 
+// A pull that sets notes aside rewrites commits in an index of its own:
+// clearing a stale lock on the commits' index can't take git's lock from
+// under it, and a lock left on that index doesn't stop the pull.
+func TestSettingAsideUsesItsOwnIndex(t *testing.T) {
+	a, b := twoClones(t)
+	write(t, filepath.Join(Dir(b), "tone.md"), note("tone", "tone", "2026-10-14T11:05:00Z", "Long answers."))
+	Commit(b, "Update the orchestrator's memory")
+	optOut(t, a)
+	gitIn(t, a, "push", "-q")
+	// Both locks stand in for a writer that is busy right now.
+	commits := filepath.Join(b, ".git", commitIndex+".lock")
+	asides := filepath.Join(b, ".git", asideIndex+".lock")
+	write(t, commits, "")
+	write(t, asides, "")
+	ClearIndexLock(b)
+	if _, err := os.Lstat(asides); err != nil {
+		t.Fatal("clearing the commits' lock took the set-aside's")
+	}
+	gone(t, commits)
+	os.Remove(asides)
+	write(t, commits, "")
+	if pulled, err := Pull(b, "b", filepath.Join(t.TempDir(), "aside")); err != nil || pulled.SetAside == 0 {
+		t.Fatalf("with the commits' index locked: %+v %v", pulled, err)
+	}
+	if _, err := os.Lstat(commits); err != nil {
+		t.Error("the pull touched the commits' index lock")
+	}
+	if log := gitIn(t, b, "log", "--format=%s", "@{upstream}..HEAD", "--", Folder); log != "" {
+		t.Errorf("an unpushed commit still holds the memory: %s", log)
+	}
+}
+
 // optOut does what keepOnMachine does after the orchestrator set
 // MEMORY=machine: the setting committed, the memory folder removed.
 func optOut(t *testing.T, crew string) {
