@@ -101,6 +101,8 @@ Ctrl-b is tmux's default prefix key. When the snapshot's `Orchestrator opens in`
 
 Interactive work (a live mock interview, a coding drill, a lesson) is better done by the user directly in the member's window. Point them to `cadrei attach <team> [project]` and the window name instead of relaying turn by turn.
 
+When `cadrei up` says a member works in Chrome ("you run /chrome in its window"), pass that on to the user as it is and never try it yourself: you can't type into a member's window, so only the user can run `/chrome` there.
+
 Members and this session keep their chats across restarts: `cadrei up` picks up a member's last chat when it can, and says so ("picked up where it left off") or that it started a fresh chat. `cadrei stop --fresh` makes the next start a fresh chat.
 
 ## Safeguard stops

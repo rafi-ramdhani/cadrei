@@ -235,7 +235,9 @@ needs: chrome
 ---
 ```
 
-When that member starts, `cadrei up` adds a line: `It works in Chrome: run /chrome in its window before it needs the browser.` Your orchestrator passes it on. `cadrei doctor` also checks that the extension is installed (see The health check). `chrome` is the only need a member's file can name today.
+When that member starts, `cadrei up` adds a line: `It works in Chrome: you run /chrome in its window before it needs the browser. Your orchestrator can't do that for you.` Your orchestrator passes it on to you. It can't type into a member's window, so this one is yours: open the member's window and run `/chrome` there. `cadrei doctor` also checks that the extension is installed (see The health check).
+
+Write it on one line. `needs: chrome`, `needs: "chrome"` and `needs: [chrome]` all work, and so does `Needs:`. A list on the lines under the key (`- chrome`) isn't read: `cadrei doctor` tells you when a member's needs line couldn't be read, or names a word it doesn't know. `chrome` is the only need a member's file can name today.
 
 ### Working folders
 
@@ -610,7 +612,7 @@ Cadrei reads configuration only from `~/.cadrei` or `CADREI_HOME`, never from th
 | `MODEL`, `EFFORT` | none (Claude Code's own) | the members' model and effort, unless a member's file sets its own (see Models and effort) |
 | `ORCHESTRATOR_MODEL`, `ORCHESTRATOR_EFFORT` | none (Claude Code's own) | your orchestrator's model and effort; `MODEL` and `EFFORT` don't apply to it |
 | `MEMORY` | `crew` | where your orchestrator keeps its memory: `crew` (in `.memory/`, so your backup carries it) or `machine` (in Claude Code's own folder on this machine only). Say "keep my memory on this machine" to your orchestrator to switch. |
-| `NEEDS` | none | what your crew needs on a machine, for `cadrei doctor` to check: `plugin:<name>`, `python:<module>`, `command:<name>` and `tailscale`, split with commas (see The health check) |
+| `NEEDS` | none | what your crew needs on a machine, for `cadrei doctor` to check: `plugin:<name>`, `python:<module>`, `command:<name>` and `tailscale`, split with commas and no spaces, such as `NEEDS=command:jq,tailscale` (a list with spaces goes in quotes; see The health check) |
 | `FORMAT` | none (format 1) | set by cadrei, not by you: a later cadrei that changes how a crew is laid out writes its number here, and an older one then only reads the crew (see Upgrading). Read only from the crew's own `cadrei.conf`, never from `.claude/local/` |
 
 **Settings for this machine only.** A crew's `.claude/local/cadrei.conf`, which git leaves out, wins over `cadrei.conf` on this machine. Today it's used for `ORCHESTRATOR`, through `cadrei tmux on|off --here`, and it may set the model and effort keys and `MEMORY` for this machine too. `MEMORY=machine` there keeps this machine's orchestrator out of the crew's `.memory/` and leaves that folder as it is for your other machines: nothing moves out of it, and nothing is committed. The orchestrator here keeps its own memory in Claude Code's folder, starting from a copy of the crew's notes that the next `cadrei` makes, once, and says so. A note already there with other text keeps its name, and the crew's comes in beside it as `<name>.from-crew.md`. A `MEMORY=crew` there can't undo a crew's `MEMORY=machine`. Crews from 0.2.0 have no `ORCHESTRATOR`, so they keep opening in the terminal until you ask. An old `ORCHESTRATOR_TMUX=1` still counts as `tmux`.
@@ -642,7 +644,7 @@ What work needs (NEEDS in cadrei.conf)
   ! Tailscale is installed but not connected.
     Connect it with tailscale up
 Chrome
-  ✓ Claude Code's Chrome extension is installed (dev/trainer needs it). Each member still has to run /chrome in its window.
+  ✓ Claude Code's Chrome extension is installed (dev/trainer needs it). For each of them, you run /chrome in its window.
 Prompts
   ✓ 14 prompts so far: 14 answered by code, 0 in a member's window, 0 cancelled
 
@@ -652,13 +654,13 @@ Prompts
 It has up to four parts:
 
 - **Cadrei and Claude Code.** The full health check's findings, without its fixes: where `cadrei --check` would put something back, `doctor` only says so.
-- **What your crew needs.** Say what your crew needs in its `cadrei.conf`, and every machine can check itself: `NEEDS=plugin:impeccable,python:openpyxl,command:jq,tailscale`. Split the words with commas. `plugin:<name>` is a Claude Code plugin (looked up in Claude Code's own list of installed plugins). `python:<module>` is a Python module `python3` can find (a top-level name such as `openpyxl`; it's looked up, never imported). `command:<name>` is a program on your PATH. `tailscale` means Tailscale is installed and connected (it runs `tailscale status` and shows none of what that prints). A word it doesn't know gets a line saying so, and the rest are still checked. With no `NEEDS`, this part isn't printed.
-- **Chrome.** Only when a member's file says `needs: chrome` (see A member that uses Chrome). It looks for the extension's folder in your Chrome or Edge profiles. That says it's installed, not that it's signed in or connected.
+- **What your crew needs.** Say what your crew needs in its `cadrei.conf`, and every machine can check itself: `NEEDS=plugin:impeccable,python:openpyxl,command:jq,tailscale`. Split the words with commas and no spaces. Like every value in `cadrei.conf`, one without quotes can't hold a space or a `#`, so `NEEDS=command:jq, tailscale` isn't read. Put a list with spaces in quotes (`NEEDS='command:jq, tailscale'`), and a note on a line of its own. If `doctor` can't read your `NEEDS` line it says so and exits `1`: it never takes it for "nothing needed". `plugin:<name>` is a Claude Code plugin (looked up in Claude Code's own list of installed plugins). `python:<module>` is a Python module `python3` can find (a top-level name such as `openpyxl`; it's looked up, never imported). `command:<name>` is a program on your PATH. `tailscale` means Tailscale is installed and connected (it runs `tailscale status` and shows none of what that prints). A word it doesn't know gets a line saying so, and the rest are still checked. With no `NEEDS`, this part isn't printed.
+- **Chrome.** Only when a member's file says `needs: chrome` (see A member that uses Chrome). It looks for the extension's folder in Chrome's and Edge's own profile folders. Finding it says it's installed, not that it's signed in or connected. Not finding it isn't a firm no: Chrome Beta or Canary, Chromium, a snap or flatpak Chrome, and a profile folder of your own aren't looked at, so the line says "wasn't found in the usual places" and still counts as something to look at.
 - **Prompts.** How every prompt your members raised ended: answered by its code through your orchestrator, answered in the member's own window, or cancelled. "In a member's window" is the one to watch: that prompt didn't go through your orchestrator. It's history, so it's pointed out but never counts as something to fix.
 
 **Exit codes**, for scripts: `0` means every check ran and found nothing to fix. `1` means something needs a look: a finding, a missing need, or a check that couldn't run (it says which, and the other checks still run). `2` means `doctor` itself didn't run and checked nothing: something was typed after its name, or a member ran it (members can't).
 
-**What it runs and reaches.** It reads files, looks on your PATH, and runs `git`, `tmux`, `claude --version` and `claude auth status`, plus `python3` and `tailscale status` when `NEEDS` names them (10 seconds each at most). `claude auth status` may reach the network, as it does in `cadrei --check`. `tailscale status` asks the Tailscale service on this machine. Nothing else does. It prints names and paths from your crew, and never what those programs print, a token or a password.
+**What it runs and reaches.** It reads files, looks on your PATH, and runs `git`, `tmux`, `claude --version` and `claude auth status`, plus `python3` and `tailscale status` when `NEEDS` names them. Those two get 10 seconds each at most; `git`, `tmux` and `claude` keep the limits they have in `cadrei --check`. A `tailscale status` that fails without saying Tailscale is stopped or logged out reads as "couldn't check", not as "not connected". `claude auth status` may reach the network, as it does in `cadrei --check`. `tailscale status` asks the Tailscale service on this machine. Nothing else does. It prints names and paths from your crew, and never what those programs print, a token or a password.
 
 ## Upgrading
 
