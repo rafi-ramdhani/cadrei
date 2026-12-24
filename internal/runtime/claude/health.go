@@ -118,18 +118,7 @@ func (c Claude) Health(full bool, cadreiDirs []string) []runtime.Problem {
 	// The full check asks Claude Code as the first run's screen does: the
 	// one Probe, so both say the same.
 	if full {
-		p := c.Probe(context.Background())
-		switch {
-		case !p.Runs:
-			out = append(out, runtime.Problem{What: p.Says(c.Title()), Fatal: true, Fix: "Reinstall it with " + help.Reinstall})
-		case p.Login == runtime.LoggedOut:
-			out = append(out, runtime.Problem{What: p.Says(c.Title()), Fix: "Log in with " + help.Login + "."})
-		case p.Login != runtime.LoggedIn:
-			out = append(out, runtime.Problem{What: p.Says(c.Title())})
-		}
-		if p.Notice != nil {
-			out = append(out, *p.Notice)
-		}
+		out = append(out, c.Probe(context.Background()).Problems(c.Title(), help)...)
 	}
 	// Member settings with no record here and no commit (a crew without
 	// a git identity, after ~/.cadrei/config was deleted): taken as they

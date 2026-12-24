@@ -55,6 +55,9 @@ type Result struct {
 	Started bool   // it started, or picked its chat up again
 	Resumed bool   // it picked its last chat up again
 	Note    string // the conversation note, when it started fresh
+	// Needs is what its file says it needs (needs: chrome), for whoever
+	// starts it to pass on: Chrome connects to each session on its own.
+	Needs   []string
 	Dir     string // the folder it runs in, when it started
 	Waiting bool   // it started on a screen that waits on the user, as a login does
 	// Start is the request cadrei recorded for that screen, with its code,
@@ -156,6 +159,9 @@ func (u Up) print(out io.Writer, res Result) {
 		fmt.Fprintf(out, "  %s started in %s (%s)\n", name, res.Dir, res.Note)
 	default:
 		fmt.Fprintf(out, "  %s started in %s\n", name, res.Dir)
+	}
+	if res.Started && NeedsChrome(res.Needs) {
+		fmt.Fprintf(out, "  %s needs Chrome: %s\n", name, ChromeNote)
 	}
 	switch {
 	case res.Start != nil:
@@ -266,7 +272,7 @@ func (u Up) starting(role string) (Result, error) {
 	// A window only fails to start when it ends. One on a login or setup
 	// screen (a runtime that isn't logged in, say) started, but won't get
 	// going until the user answers it. One cadrei can read gets a code.
-	res := Result{Started: true, Resumed: conv.Resume != "", Note: conv.Note, Dir: started, Choice: choice, Was: was}
+	res := Result{Started: true, Resumed: conv.Resume != "", Note: conv.Note, Needs: MemberNeeds(memberFile), Dir: started, Choice: choice, Was: was}
 	if ops := rt.Sessions(); ops != nil {
 		screen := u.T.Screen(session, role)
 		res.Waiting = ops.Waiting(screen)

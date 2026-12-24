@@ -28,6 +28,7 @@ func (t testRuntime) Instructions() InstructionOps       { return nil }
 func (t testRuntime) Hooks() HookOps                     { return nil }
 func (t testRuntime) Sessions() SessionOps               { return nil }
 func (t testRuntime) Memory() MemoryOps                  { return nil }
+func (t testRuntime) Needs() NeedOps                     { return nil }
 
 func TestTheDefaultRuntime(t *testing.T) {
 	RegisterDefault(testRuntime{})
