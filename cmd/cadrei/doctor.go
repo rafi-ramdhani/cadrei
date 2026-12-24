@@ -22,8 +22,23 @@ import (
 
 // keyNeeds is the cadrei.conf key that lists what a crew needs on a
 // machine, for cadrei doctor to check: plugin:<name>, python:<module>,
-// command:<name> and tailscale, split at commas or spaces.
+// command:<name> and tailscale, split at commas. The value follows the
+// file's one rule for every key: without quotes it holds no space and no
+// # (conf.Parse leaves such a line out), so a list with spaces goes in
+// quotes. A NEEDS line left out is never a silent "nothing needed": the
+// doctor says it couldn't read it.
 const keyNeeds = "NEEDS"
+
+// shownWord is how much of a word from the crew the doctor prints.
+const shownWord = 100
+
+// shown is a word from the crew, safe to print and cut at shownWord.
+func shown(word string) string {
+	if r := []rune(word); len(r) > shownWord {
+		word = string(r[:shownWord]) + "..."
+	}
+	return printable(word)
+}
 
 // Doctor's exit codes, which a script can rely on.
 const (
@@ -114,11 +129,23 @@ func runDoctor(e *env) int {
 }
 
 // crewNeeds checks each word of the crew's NEEDS, in its order. A crew
-// with none gets no lines.
+// with none gets no lines. A NEEDS line the reader left out (a space or a
+// # outside quotes) gets a line of its own, so needs nobody checked never
+// pass for none.
 func crewNeeds(rt runtime.Runtime, crew string) []doctorLine {
 	raw, _ := os.ReadFile(filepath.Join(crew, "cadrei.conf"))
 	values, _ := conf.Parse(string(raw))
 	var out []doctorLine
+	for i, l := range strings.Split(string(raw), "\n") {
+		if l = strings.TrimSpace(l); !strings.HasPrefix(l, keyNeeds+"=") {
+			continue
+		}
+		one, _ := conf.Parse(l)
+		if _, read := one[keyNeeds]; !read {
+			out = append(out, doctorLine{mark: markWarn, what: fmt.Sprintf("Couldn't read %s in cadrei.conf (line %d), so what it names wasn't checked.", keyNeeds, i+1),
+				fix: []string{"Write the list with commas and no spaces, such as " + cmd(keyNeeds+"=command:jq,tailscale") + ", or put it in quotes. A # note goes on a line of its own."}})
+		}
+	}
 	for _, word := range session.Needs(values[keyNeeds]) {
 		out = append(out, needLine(rt, word))
 	}
@@ -135,9 +162,9 @@ var (
 // needLine checks one need.
 func needLine(rt runtime.Runtime, word string) doctorLine {
 	kind, name, _ := strings.Cut(word, ":")
-	shown := printable(name)
-	unknown := doctorLine{mark: markWarn, what: "Cadrei doesn't know how to check " + printable(word) + ".",
+	unknown := doctorLine{mark: markWarn, what: "Cadrei doesn't know how to check " + shown(word) + ".",
 		fix: []string{"In " + keyNeeds + ", use plugin:<name>, python:<module>, command:<name> or tailscale."}}
+	shown := shown(name)
 	switch kind {
 	case "plugin":
 		ops := rt.Needs()
@@ -175,7 +202,7 @@ func needLine(rt runtime.Runtime, word string) doctorLine {
 			return unknown
 		}
 		if _, err := exec.LookPath(name); err != nil {
-			return doctorLine{mark: markWarn, what: shown + " isn't on your PATH.", fix: []string{installHint(name)}}
+			return doctorLine{mark: markWarn, what: shown + " isn't on your PATH.", fix: []string{installHint(name) + " (the package's name can differ from the command's)."}}
 		}
 		return doctorLine{mark: markDone, what: shown + " is on your PATH"}
 	case "tailscale":
@@ -186,13 +213,18 @@ func needLine(rt runtime.Runtime, word string) doctorLine {
 			return doctorLine{mark: markWarn, what: "Tailscale isn't installed (no tailscale command on your PATH).", fix: []string{"Install it from https://tailscale.com/download"}}
 		}
 		// What it prints names your machines, so none of it is shown.
-		switch err := runQuiet("tailscale", "status"); {
+		// It's read only for the two things Tailscale says when it's down.
+		said, err := outputQuiet("tailscale", "status")
+		down := strings.Contains(said, "tailscale is stopped") || strings.Contains(said, "logged out")
+		switch {
 		case err == nil:
 			return doctorLine{mark: markDone, what: "Tailscale is connected"}
+		case exitCode(err) > 0 && down:
+			return doctorLine{mark: markWarn, what: "Tailscale is installed but not connected.", fix: []string{"Connect it with " + cmd("tailscale up")}}
 		case errors.Is(err, context.DeadlineExceeded):
 			return doctorLine{mark: markWarn, what: "Couldn't check Tailscale: " + cmd("tailscale status") + " " + whyNot(err) + ".", fix: []string{"Run it yourself to see why."}}
 		default:
-			return doctorLine{mark: markWarn, what: "Tailscale is installed but not connected.", fix: []string{"Connect it with " + cmd("tailscale up")}}
+			return doctorLine{mark: markWarn, what: "Couldn't check Tailscale: " + cmd("tailscale status") + " failed without saying it's stopped or logged out.", fix: []string{"Run it yourself to see why. If it's only down, connect it with " + cmd("tailscale up")}}
 		}
 	}
 	return unknown
@@ -203,14 +235,30 @@ func needLine(rt runtime.Runtime, word string) doctorLine {
 func chromeNeed(rt runtime.Runtime, crew string) []doctorLine {
 	files, _ := filepath.Glob(filepath.Join(crew, "members", "*", "*.md"))
 	var who []string
+	var out []doctorLine
 	for _, f := range files {
-		if session.NeedsChrome(session.MemberNeeds(f)) {
-			who = append(who, printable(filepath.Base(filepath.Dir(f))+"/"+strings.TrimSuffix(filepath.Base(f), ".md")))
+		member := printable(filepath.Base(filepath.Dir(f)) + "/" + strings.TrimSuffix(filepath.Base(f), ".md"))
+		value, has := session.NeedsLine(f)
+		words := session.Needs(value)
+		// A needs key cadrei read nothing from (a list on the lines under
+		// it), or a word it doesn't know, is said: never a silent skip.
+		if has && len(words) == 0 {
+			out = append(out, doctorLine{mark: markWarn, what: "Couldn't read the needs line in " + member + "'s file.",
+				fix: []string{"Write it on one line, such as " + cmd("needs: chrome") + "."}})
+		}
+		for _, w := range words {
+			if !strings.EqualFold(w, session.NeedChrome) {
+				out = append(out, doctorLine{mark: markWarn, what: member + "'s file names a need cadrei doesn't know: " + shown(w) + ".",
+					fix: []string{"A member's file can name " + cmd("needs: chrome") + " only."}})
+			}
+		}
+		if session.NeedsChrome(words) {
+			who = append(who, member)
 		}
 	}
 	ops := rt.Needs()
 	if len(who) == 0 || ops == nil {
-		return nil
+		return out
 	}
 	needs := andList(who) + " needs it"
 	if len(who) > 1 {
@@ -220,11 +268,14 @@ func chromeNeed(rt runtime.Runtime, crew string) []doctorLine {
 	installed, fix, err := ops.Browser()
 	switch {
 	case err != nil:
-		return []doctorLine{{mark: markWarn, what: "Couldn't check for " + what + " (" + needs + "): " + strings.TrimSuffix(err.Error(), ".") + ".", fix: []string{"If it's missing: " + fix}}}
+		return append(out, doctorLine{mark: markWarn, what: "Couldn't check for " + what + " (" + needs + "): " + strings.TrimSuffix(err.Error(), ".") + ".", fix: []string{"If it's missing: " + fix}})
 	case !installed:
-		return []doctorLine{{mark: markWarn, what: what + " isn't installed, and " + needs + ".", fix: []string{fix}}}
+		// Not a firm no: only Chrome's and Edge's own profile folders
+		// are looked at.
+		return append(out, doctorLine{mark: markWarn, what: what + " wasn't found in the usual places (Chrome's and Edge's own profile folders), and " + needs + ".",
+			fix: []string{"If it's installed somewhere else (another Chrome channel, Chromium, a profile folder of your own), that's fine. If not: " + fix}})
 	}
-	return []doctorLine{{mark: markDone, what: what + " is installed (" + needs + "). Each member still has to " + session.ChromeNote + "."}}
+	return append(out, doctorLine{mark: markDone, what: what + " is installed (" + needs + "). For each of them, " + session.ChromeNote + "."})
 }
 
 // promptLines sums up the crew's prompt log: how each prompt a member
@@ -253,6 +304,13 @@ func promptLines(build string) []doctorLine {
 // runQuiet runs a program of the doctor's, in the root folder, with
 // nothing to read and nothing shown, for doctorLimit at most.
 func runQuiet(name string, args ...string) error {
+	_, err := outputQuiet(name, args...)
+	return err
+}
+
+// outputQuiet is runQuiet, with what the program said (in lower case, the
+// first 4 KB), for the doctor to look for a word in: never to print.
+func outputQuiet(name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), doctorLimit)
 	defer cancel()
 	c := exec.CommandContext(ctx, name, args...)
@@ -260,11 +318,14 @@ func runQuiet(name string, args ...string) error {
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
 	c.WaitDelay = time.Second
-	err := c.Run()
+	out, err := c.CombinedOutput()
 	if ctx.Err() != nil {
-		return context.DeadlineExceeded
+		return "", context.DeadlineExceeded
 	}
-	return err
+	if len(out) > 4<<10 {
+		out = out[:4<<10]
+	}
+	return strings.ToLower(string(out)), err
 }
 
 // exitCode is the code a program ended with, or -1.

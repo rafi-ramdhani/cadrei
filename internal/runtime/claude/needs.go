@@ -71,6 +71,10 @@ func browserFolders() []string {
 // or connected: only /chrome in a session shows that. With no browser
 // folder at all it can't tell (the browser isn't installed, or keeps its
 // profiles somewhere else).
+//
+// Not found isn't a firm no: other channels (Beta, Canary), Chromium, a
+// snap or flatpak install, a profile folder of the user's own and an
+// unpacked extension aren't looked at, and the caller says so.
 func (needOps) Browser() (bool, string, error) {
 	fix := "Add the Claude in Chrome extension to Chrome: " + browserHelp
 	found := false

@@ -161,7 +161,7 @@ func (u Up) print(out io.Writer, res Result) {
 		fmt.Fprintf(out, "  %s started in %s\n", name, res.Dir)
 	}
 	if res.Started && NeedsChrome(res.Needs) {
-		fmt.Fprintf(out, "  %s needs Chrome: %s\n", name, ChromeNote)
+		fmt.Fprintf(out, "  %s works in Chrome: %s\n", name, ChromeNote)
 	}
 	switch {
 	case res.Start != nil:

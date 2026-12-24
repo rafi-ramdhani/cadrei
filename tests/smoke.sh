@@ -997,7 +997,12 @@ cp "$T/conf.saved" "$C/cadrei.conf"
 out=$(cadrei doctor 2>&1) || true
 check "doctor checks the Chrome extension for a member that needs it" grep -q "Chrome extension.*dev/engineer needs it" <<<"$(flat <<<"$out")"
 out=$(cadrei up dev/engineer app 2>&1)
-check "up tells that member's starter to run /chrome in its window" grep -q "It works in Chrome: run /chrome in its window" <<<"$(flat <<<"$out")"
+check "up says the user runs /chrome in that member's window" grep -q "It works in Chrome: you run /chrome in its window" <<<"$(flat <<<"$out")"
+printf 'NEEDS=command:git, tailscale\n' >> "$C/cadrei.conf"
+doctor_code=0
+out=$(cadrei doctor 2>&1) || doctor_code=$?
+check "a NEEDS line it can't read is said, and makes it exit 1" bash -c "test '$doctor_code' = 1 && grep -q \"Couldn't read NEEDS in cadrei.conf\" <<<\"\$1\" && ! grep -q 'Everything looks good' <<<\"\$1\"" _ "$(flat <<<"$out")"
+cp "$T/conf.saved" "$C/cadrei.conf"
 cadrei stop --all --yes >/dev/null
 cp "$T/engineer.saved" "$C/members/dev/engineer.md"
 doctor_code=0

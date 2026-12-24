@@ -251,7 +251,7 @@ func (e *env) reportUp(u session.Up) func(session.Result) {
 		// Its file says needs: chrome, and Chrome connects to each chat
 		// on its own: the orchestrator's /chrome doesn't cover it.
 		if res.Started && session.NeedsChrome(res.Needs) {
-			e.show("  ", "It works in Chrome: "+session.ChromeNote+" before it needs the browser.")
+			e.show("  ", "It works in Chrome: "+session.ChromeNote+" before it needs the browser. Your orchestrator can't do that for you.")
 		}
 		where := strings.TrimSpace(u.Team + " " + u.Project)
 		switch {

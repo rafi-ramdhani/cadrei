@@ -131,7 +131,7 @@ func TestDoctorChecksWhatTheCrewNeeds(t *testing.T) {
 	os.WriteFile(home+"/.claude/plugins/installed_plugins.json", []byte(`{"version":2,"plugins":{"impeccable@impeccable":[{"scope":"user"}]}}`), 0o644)
 	// python3 finds openpyxl only, and tailscale is installed but down.
 	writeStub(t, home+"/bin/python3", "#!/bin/sh\nfor a; do last=$a; done\n[ \"$last\" = openpyxl ]\n")
-	writeStub(t, home+"/bin/tailscale", "#!/bin/sh\necho 'machine-name 100.64.0.1'\nexit 1\n")
+	writeStub(t, home+"/bin/tailscale", "#!/bin/sh\necho 'machine-name 100.64.0.1'\necho 'Tailscale is stopped.'\nexit 1\n")
 	code, out, _ := call("doctor")
 	if code != doctorFound {
 		t.Errorf("exit %d", code)
@@ -145,7 +145,8 @@ func TestDoctorChecksWhatTheCrewNeeds(t *testing.T) {
 		"! The Python module nosuchmodule isn't installed. Install it, for example with python3 -m pip install nosuchmodule",
 		"! Cadrei doesn't know how to check python:os.path.",
 		"+ sh is on your PATH",
-		"! nosuchtool isn't on your PATH.",
+		"! nosuchtool isn't on your PATH. Install ",
+		"nosuchtool (the package's name can differ from the command's).",
 		"! Tailscale is installed but not connected. Connect it with tailscale up",
 		"! Cadrei doesn't know how to check chrome. In NEEDS, use plugin:<name>, python:<module>, command:<name> or tailscale.",
 		"! Cadrei doesn't know how to check command:-rf.",
@@ -168,6 +169,12 @@ func TestDoctorChecksWhatTheCrewNeeds(t *testing.T) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}
 	}
+	// A failure that doesn't say it's stopped or logged out isn't taken
+	// for "not connected".
+	writeStub(t, home+"/bin/tailscale", "#!/bin/sh\necho 'failed to connect to local tailscaled'\nexit 1\n")
+	if _, out, _ = call("doctor"); !strings.Contains(flat(out), "! Couldn't check Tailscale: tailscale status failed without saying it's stopped or logged out.") || strings.Contains(out, "tailscaled") {
+		t.Errorf("another tailscale failure:\n%s", out)
+	}
 	// A program that hangs is a check that couldn't run.
 	writeStub(t, home+"/bin/tailscale", "#!/bin/sh\nsleep 30\n")
 	old := doctorLimit
@@ -175,6 +182,59 @@ func TestDoctorChecksWhatTheCrewNeeds(t *testing.T) {
 	defer func() { doctorLimit = old }()
 	if _, out, _ = call("doctor"); !strings.Contains(flat(out), "! Couldn't check Tailscale: tailscale status didn't answer in 0 seconds.") {
 		t.Errorf("a hung tailscale:\n%s", out)
+	}
+}
+
+// Review M1: a NEEDS line the config reader leaves out (a space or a #
+// outside quotes) is never a silent "nothing needed": the doctor says it
+// couldn't read it, with the rule, and exits 1. In quotes, spaces work.
+func TestDoctorSaysWhenItCantReadNeeds(t *testing.T) {
+	_, c := doctorCrew(t)
+	conf := readFile(t, c+"/cadrei.conf")
+	for _, line := range []string{"NEEDS=command:sh, tailscale", "NEEDS=command:sh python:json", "NEEDS=command:sh # for the scripts"} {
+		os.WriteFile(c+"/cadrei.conf", []byte(conf+line+"\n"), 0o644)
+		code, out, _ := call("doctor")
+		n := strings.Count(conf, "\n") + 1
+		want := fmt.Sprintf("! Couldn't read NEEDS in cadrei.conf (line %d), so what it names wasn't checked. Write the list with commas and no spaces, such as NEEDS=command:jq,tailscale, or put it in quotes. A # note goes on a line of its own.", n)
+		if code != doctorFound || !strings.Contains(flat(out), want) || strings.Contains(out, "Everything looks good") {
+			t.Errorf("%s: exit %d\n%s", line, code, out)
+		}
+	}
+	os.WriteFile(c+"/cadrei.conf", []byte(conf+"NEEDS='command:sh, command:nosuchtool'\n"), 0o644)
+	if code, out, _ := call("doctor"); code != doctorFound || !strings.Contains(flat(out), "+ sh is on your PATH") || !strings.Contains(flat(out), "! nosuchtool isn't on your PATH.") || strings.Contains(out, "Couldn't read") {
+		t.Errorf("in quotes: exit %d\n%s", code, out)
+	}
+	// A long word is cut where it's printed.
+	os.WriteFile(c+"/cadrei.conf", []byte(conf+"NEEDS="+strings.Repeat("x", 5000)+"\n"), 0o644)
+	if _, out, _ := call("doctor"); !strings.Contains(flat(out), "Cadrei doesn't know how to check "+strings.Repeat("x", 100)+"....") || strings.Contains(out, strings.Repeat("x", 101)) {
+		t.Errorf("a long word:\n%.400s", out)
+	}
+}
+
+// Review L2: the one-line forms of a member's needs are all read, in any
+// case of the key; a list on the lines under it, and a word cadrei
+// doesn't know, are said by the doctor.
+func TestTheFormsOfAMembersNeeds(t *testing.T) {
+	_, c := doctorCrew(t)
+	file := c + "/members/dev/engineer.md"
+	body := readFile(t, file)
+	for _, front := range []string{"needs: chrome", "needs: [chrome]", "Needs: chrome", `needs: ["chrome", other]`, "needs: 'chrome' # the browser", "NEEDS: Chrome, other"} {
+		os.WriteFile(file, []byte("---\n"+front+"\n---\n"+body), 0o644)
+		if !session.NeedsChrome(session.MemberNeeds(file)) {
+			t.Errorf("%s isn't read as Chrome: %v", front, session.MemberNeeds(file))
+		}
+	}
+	code, out, _ := call("doctor")
+	if code != doctorFound || !strings.Contains(flat(out), "! dev/engineer's file names a need cadrei doesn't know: other. A member's file can name needs: chrome only.") {
+		t.Errorf("an unknown need: exit %d\n%s", code, out)
+	}
+	os.WriteFile(file, []byte("---\nneeds:\n  - chrome\n---\n"+body), 0o644)
+	if session.NeedsChrome(session.MemberNeeds(file)) {
+		t.Error("the dash list is read after all: say so in the docs")
+	}
+	code, out, _ = call("doctor")
+	if code != doctorFound || !strings.Contains(flat(out), "Chrome ! Couldn't read the needs line in dev/engineer's file. Write it on one line, such as needs: chrome.") {
+		t.Errorf("a dash list: exit %d\n%s", code, out)
 	}
 }
 
@@ -195,7 +255,7 @@ func TestAMemberThatNeedsChrome(t *testing.T) {
 	}
 	profile := home + "/.config/google-chrome/Default"
 	os.MkdirAll(profile, 0o755)
-	if _, out, _ = call("doctor"); !strings.Contains(flat(out), "! Claude Code's Chrome extension isn't installed, and dev/engineer needs it. Add the Claude in Chrome extension to Chrome: https://code.claude.com/docs/en/chrome") {
+	if _, out, _ = call("doctor"); !strings.Contains(flat(out), "! Claude Code's Chrome extension wasn't found in the usual places (Chrome's and Edge's own profile folders), and dev/engineer needs it. If it's installed somewhere else (another Chrome channel, Chromium, a profile folder of your own), that's fine. If not: Add the Claude in Chrome extension to Chrome: https://code.claude.com/docs/en/chrome") {
 		t.Errorf("no extension:\n%s", out)
 	}
 	rt, _ := runtime.Get(runtimeName())
@@ -205,12 +265,12 @@ func TestAMemberThatNeedsChrome(t *testing.T) {
 	}
 	os.MkdirAll(profile+"/Extensions/fcoeoabgfenejglbffodgkkbkcdhcgfn/1.0.36_0", 0o755)
 	code, out, _ = call("doctor")
-	if code != doctorFine || !strings.Contains(flat(out), "+ Claude Code's Chrome extension is installed (dev/engineer needs it). Each member still has to run /chrome in its window.") {
+	if code != doctorFine || !strings.Contains(flat(out), "+ Claude Code's Chrome extension is installed (dev/engineer needs it). For each of them, you run /chrome in its window.") {
 		t.Errorf("exit %d\n%s", code, out)
 	}
 	// Its start says so, fresh or picked up again; another member's doesn't.
 	for range 2 {
-		if out := must(t, "up", "dev/engineer"); !strings.Contains(flat(out), "It works in Chrome: run /chrome in its window before it needs the browser.") {
+		if out := must(t, "up", "dev/engineer"); !strings.Contains(flat(out), "It works in Chrome: you run /chrome in its window before it needs the browser. Your orchestrator can't do that for you.") {
 			t.Errorf("up:\n%s", out)
 		}
 		must(t, "stop", "dev/engineer")
