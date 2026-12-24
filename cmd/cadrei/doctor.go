@@ -137,13 +137,15 @@ func crewNeeds(rt runtime.Runtime, crew string) []doctorLine {
 	values, _ := conf.Parse(string(raw))
 	var out []doctorLine
 	for i, l := range strings.Split(string(raw), "\n") {
-		if l = strings.TrimSpace(l); !strings.HasPrefix(l, keyNeeds+"=") {
+		// Also a line plainly meant as NEEDS that isn't one: needs=,
+		// NEEDS =, export NEEDS=.
+		if l = strings.TrimSpace(l); !meantAsNeeds.MatchString(l) {
 			continue
 		}
 		one, _ := conf.Parse(l)
 		if _, read := one[keyNeeds]; !read {
 			out = append(out, doctorLine{mark: markWarn, what: fmt.Sprintf("Couldn't read %s in cadrei.conf (line %d), so what it names wasn't checked.", keyNeeds, i+1),
-				fix: []string{"Write the list with commas and no spaces, such as " + cmd(keyNeeds+"=command:jq,tailscale") + ", or put it in quotes. A # note goes on a line of its own."}})
+				fix: []string{"Write it as " + cmd(keyNeeds+"=command:jq,tailscale") + ": the key in capitals, no space around the =, and the list with commas and no spaces (or in quotes). A # note goes on a line of its own."}})
 		}
 	}
 	for _, word := range session.Needs(values[keyNeeds]) {
@@ -151,6 +153,10 @@ func crewNeeds(rt runtime.Runtime, crew string) []doctorLine {
 	}
 	return out
 }
+
+// meantAsNeeds is a cadrei.conf line that sets NEEDS, or was plainly
+// meant to.
+var meantAsNeeds = regexp.MustCompile(`(?i)^(export\s+)?needs\s*=`)
 
 // The names the doctor checks: nothing that could pass for an option, a
 // path or code.
@@ -189,7 +195,9 @@ func needLine(rt runtime.Runtime, word string) doctorLine {
 		if _, err := exec.LookPath("python3"); err != nil {
 			return doctorLine{mark: markWarn, what: "Couldn't check for the Python module " + shown + ": python3 isn't on your PATH.", fix: []string{"Install Python 3 first. " + install}}
 		}
-		switch err := runQuiet("python3", "-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec(sys.argv[1]) else 1)", name); {
+		// -B: python writes no bytecode cache, so the doctor's look leaves
+		// no file behind (Apple's python3 keeps its cache in ~/Library).
+		switch err := runQuiet("python3", "-B", "-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec(sys.argv[1]) else 1)", name); {
 		case err == nil:
 			return doctorLine{mark: markDone, what: "The Python module " + shown + " is installed"}
 		case exitCode(err) == 1:
@@ -202,7 +210,7 @@ func needLine(rt runtime.Runtime, word string) doctorLine {
 			return unknown
 		}
 		if _, err := exec.LookPath(name); err != nil {
-			return doctorLine{mark: markWarn, what: shown + " isn't on your PATH.", fix: []string{installHint(name) + " (the package's name can differ from the command's)."}}
+			return doctorLine{mark: markWarn, what: shown + " isn't on your PATH.", fix: []string{installHint(name) + ". The package's name can differ from the command's."}}
 		}
 		return doctorLine{mark: markDone, what: shown + " is on your PATH"}
 	case "tailscale":
@@ -275,7 +283,11 @@ func chromeNeed(rt runtime.Runtime, crew string) []doctorLine {
 		return append(out, doctorLine{mark: markWarn, what: what + " wasn't found in the usual places (Chrome's and Edge's own profile folders), and " + needs + ".",
 			fix: []string{"If it's installed somewhere else (another Chrome channel, Chromium, a profile folder of your own), that's fine. If not: " + fix}})
 	}
-	return append(out, doctorLine{mark: markDone, what: what + " is installed (" + needs + "). For each of them, " + session.ChromeNote + "."})
+	run := "You run /chrome in its window."
+	if len(who) > 1 {
+		run = "You run /chrome in each one's own window."
+	}
+	return append(out, doctorLine{mark: markDone, what: what + " is installed (" + needs + "). " + run})
 }
 
 // promptLines sums up the crew's prompt log: how each prompt a member

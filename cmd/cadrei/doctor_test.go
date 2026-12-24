@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -146,7 +147,9 @@ func TestDoctorChecksWhatTheCrewNeeds(t *testing.T) {
 		"! Cadrei doesn't know how to check python:os.path.",
 		"+ sh is on your PATH",
 		"! nosuchtool isn't on your PATH. Install ",
-		"nosuchtool (the package's name can differ from the command's).",
+		// How to install it depends on the machine (brew, apt).
+		"nosuchtool",
+		". The package's name can differ from the command's.",
 		"! Tailscale is installed but not connected. Connect it with tailscale up",
 		"! Cadrei doesn't know how to check chrome. In NEEDS, use plugin:<name>, python:<module>, command:<name> or tailscale.",
 		"! Cadrei doesn't know how to check command:-rf.",
@@ -191,11 +194,13 @@ func TestDoctorChecksWhatTheCrewNeeds(t *testing.T) {
 func TestDoctorSaysWhenItCantReadNeeds(t *testing.T) {
 	_, c := doctorCrew(t)
 	conf := readFile(t, c+"/cadrei.conf")
-	for _, line := range []string{"NEEDS=command:sh, tailscale", "NEEDS=command:sh python:json", "NEEDS=command:sh # for the scripts"} {
+	for _, line := range []string{"NEEDS=command:sh, tailscale", "NEEDS=command:sh python:json", "NEEDS=command:sh # for the scripts",
+		// Re-check R2: plainly meant as NEEDS, and not read as it.
+		"NEEDS =command:sh", "needs=command:nosuchtool", "export NEEDS=command:sh", "Needs = command:sh"} {
 		os.WriteFile(c+"/cadrei.conf", []byte(conf+line+"\n"), 0o644)
 		code, out, _ := call("doctor")
 		n := strings.Count(conf, "\n") + 1
-		want := fmt.Sprintf("! Couldn't read NEEDS in cadrei.conf (line %d), so what it names wasn't checked. Write the list with commas and no spaces, such as NEEDS=command:jq,tailscale, or put it in quotes. A # note goes on a line of its own.", n)
+		want := fmt.Sprintf("! Couldn't read NEEDS in cadrei.conf (line %d), so what it names wasn't checked. Write it as NEEDS=command:jq,tailscale: the key in capitals, no space around the =, and the list with commas and no spaces (or in quotes). A # note goes on a line of its own.", n)
 		if code != doctorFound || !strings.Contains(flat(out), want) || strings.Contains(out, "Everything looks good") {
 			t.Errorf("%s: exit %d\n%s", line, code, out)
 		}
@@ -211,11 +216,54 @@ func TestDoctorSaysWhenItCantReadNeeds(t *testing.T) {
 	}
 }
 
+// Re-check R1: the hint for a missing command reads well in every form
+// installHint has, whatever package manager this machine has: with
+// Homebrew, and without it on macOS and on Linux.
+func TestTheHintForAMissingCommandInEveryForm(t *testing.T) {
+	home, _ := doctorCrew(t)
+	rt, _ := runtime.Get(runtimeName())
+	note := ". The package's name can differ from the command's."
+	hint := func() string {
+		t.Helper()
+		l := needLine(rt, "command:nosuchtool")
+		if l.mark != markWarn || len(l.fix) != 1 {
+			t.Fatalf("%+v", l)
+		}
+		return strings.ReplaceAll(render(l.fix[0], false), string(keep), " ")
+	}
+	// A PATH with nothing but a stand-in brew, then one with nothing.
+	brew := home + "/brew-bin"
+	os.MkdirAll(brew, 0o755)
+	writeStub(t, brew+"/brew", "#!/bin/sh\nexit 0\n")
+	if _, err := os.Stat(brew + "/brew"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", brew)
+	if got := hint(); got != "Install it with brew install nosuchtool"+note {
+		t.Errorf("with Homebrew: %q", got)
+	}
+	t.Setenv("PATH", home+"/empty-bin")
+	want := "Install it with your package manager (for example sudo apt install nosuchtool)" + note
+	if goruntime.GOOS == "darwin" {
+		want = "Install Homebrew from https://brew.sh, then run brew install nosuchtool" + note
+	}
+	if got := hint(); got != want {
+		t.Errorf("without Homebrew: %q", got)
+	}
+	// Each of the three reads as two sentences, with no bracket or
+	// period doubled where they meet.
+	for _, form := range []string{"Install it with brew install x", "Install Homebrew from https://brew.sh, then run brew install x", "Install it with your package manager (for example sudo apt install x)"} {
+		if joined := form + note; strings.Contains(joined, ") (") || strings.Contains(joined, "..") {
+			t.Errorf("reads badly: %q", joined)
+		}
+	}
+}
+
 // Review L2: the one-line forms of a member's needs are all read, in any
 // case of the key; a list on the lines under it, and a word cadrei
 // doesn't know, are said by the doctor.
 func TestTheFormsOfAMembersNeeds(t *testing.T) {
-	_, c := doctorCrew(t)
+	home, c := doctorCrew(t)
 	file := c + "/members/dev/engineer.md"
 	body := readFile(t, file)
 	for _, front := range []string{"needs: chrome", "needs: [chrome]", "Needs: chrome", `needs: ["chrome", other]`, "needs: 'chrome' # the browser", "NEEDS: Chrome, other"} {
@@ -224,6 +272,16 @@ func TestTheFormsOfAMembersNeeds(t *testing.T) {
 			t.Errorf("%s isn't read as Chrome: %v", front, session.MemberNeeds(file))
 		}
 	}
+	// Re-check R3: a note after the needs is not a need.
+	os.MkdirAll(home+"/.config/google-chrome/Default/Extensions/fcoeoabgfenejglbffodgkkbkcdhcgfn", 0o755)
+	for _, front := range []string{"needs: chrome # browser", "needs: [chrome] # browser", `needs: "chrome" # browser`, "needs: chrome\t# browser, for the forms"} {
+		os.WriteFile(file, []byte("---\n"+front+"\n---\n"+body), 0o644)
+		if code, out, _ := call("doctor"); code != doctorFine || strings.Contains(out, "doesn't know") || !strings.Contains(flat(out), "(dev/engineer needs it). You run /chrome in its window.") {
+			t.Errorf("%s: exit %d\n%s", front, code, out)
+		}
+	}
+	os.RemoveAll(home + "/.config")
+	os.WriteFile(file, []byte("---\nNEEDS: Chrome, other\n---\n"+body), 0o644)
 	code, out, _ := call("doctor")
 	if code != doctorFound || !strings.Contains(flat(out), "! dev/engineer's file names a need cadrei doesn't know: other. A member's file can name needs: chrome only.") {
 		t.Errorf("an unknown need: exit %d\n%s", code, out)
@@ -265,7 +323,7 @@ func TestAMemberThatNeedsChrome(t *testing.T) {
 	}
 	os.MkdirAll(profile+"/Extensions/fcoeoabgfenejglbffodgkkbkcdhcgfn/1.0.36_0", 0o755)
 	code, out, _ = call("doctor")
-	if code != doctorFine || !strings.Contains(flat(out), "+ Claude Code's Chrome extension is installed (dev/engineer needs it). For each of them, you run /chrome in its window.") {
+	if code != doctorFine || !strings.Contains(flat(out), "+ Claude Code's Chrome extension is installed (dev/engineer needs it). You run /chrome in its window.") {
 		t.Errorf("exit %d\n%s", code, out)
 	}
 	// Its start says so, fresh or picked up again; another member's doesn't.
