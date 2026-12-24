@@ -981,7 +981,7 @@ check "the orchestrator's settings run the end hook" grep -q 'hook end 2>/dev/nu
 # session_end runs the hook as Claude Code does, in the crew's folder.
 session_end() { (cd "$C" && printf '%s\n' '{"hook_event_name":"SessionEnd","reason":"other"}' | CADREI_HOME="$C" CADREI_ORCHESTRATOR=1 "$@" cadrei hook end 2>&1); }
 # committed <note>: the hook's worker is on its own, so wait for its commit.
-committed() { for _ in $(seq 100); do git -C "$C" show --name-only --format= HEAD | grep -qx ".memory/$1" && return 0; sleep 0.1; done; return 1; }
+committed() { for _ in $(seq 100); do grep -qx ".memory/$1" <<<"$(git -C "$C" show --name-only --format= HEAD)" && return 0; sleep 0.1; done; return 1; }
 backed_up() { for _ in $(seq 100); do [ "$(git -C "$T/mem.git" rev-parse main)" = "$(git -C "$C" rev-parse main)" ] && return 0; sleep 0.1; done; return 1; }
 printf 'A note from the end of the day.\n' > "$C/.memory/late.md"
 out=$(session_end env)
