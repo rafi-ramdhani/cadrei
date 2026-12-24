@@ -80,7 +80,7 @@ func (e *env) keepOnMachine(c cadreis.Cadrei, crew string, folders []string) {
 	if _, err := os.Stat(memory.Dir(crew)); err != nil {
 		memory.RemovePointer(folders[0])
 		// A removal that wasn't committed yet (git was busy).
-		if memory.CommitRemoval(crew, memory.OptOut) {
+		if dropMemory(c, crew) {
 			cadreis.SetMemoryRestored(c, memory.LastOptOut(crew))
 		}
 		// Notes cadrei pull set aside, this machine's latest, first.
@@ -110,7 +110,7 @@ func (e *env) keepOnMachine(c cadreis.Cadrei, crew string, folders []string) {
 		return
 	}
 	// This machine's own removal is never brought back here.
-	if memory.CommitRemoval(crew, memory.OptOut) {
+	if dropMemory(c, crew) {
 		cadreis.SetMemoryRestored(c, memory.LastOptOut(crew))
 	}
 	cadreis.SetMemoryNotice(c, "")
@@ -298,8 +298,23 @@ func saveMemory(c cadreis.Cadrei) bool {
 	}
 	if err == nil {
 		defer release()
+		memory.ClearIndexLock(paths.Real(c.Path))
 	}
 	return memory.Commit(paths.Real(c.Path), memoryCommit)
+}
+
+// dropMemory commits the removal of the crew's memory folder, under the
+// memory lock like every other commit of the memory.
+func dropMemory(c cadreis.Cadrei, crew string) bool {
+	release, busy, err := lockMemory(c, memoryLockWait)
+	if busy {
+		return false
+	}
+	if err == nil {
+		defer release()
+		memory.ClearIndexLock(crew)
+	}
+	return memory.CommitRemoval(crew, memory.OptOut)
 }
 
 // memoryLine is the snapshot's word on the orchestrator's memory.

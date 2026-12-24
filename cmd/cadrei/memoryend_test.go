@@ -161,6 +161,79 @@ func TestASessionsEndNeverForcesAPush(t *testing.T) {
 	}
 }
 
+// A lock git left on the memory's own index (a commit killed half way)
+// doesn't stop every later commit: the holder of the memory lock clears
+// it.
+func TestALeftoverIndexLockDoesntStopTheMemorysCommits(t *testing.T) {
+	c, bare := endCrew(t)
+	if err := os.WriteFile(c+"/.git/cadrei-memory-index.lock", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(c+"/.memory/late.md", []byte("late\n"), 0o644)
+	ended(t)
+	if files := gitOut(c, "show", "--name-only", "--format=", "HEAD"); files != ".memory/late.md" || gitOut(bare, "rev-parse", "main") != gitOut(c, "rev-parse", "HEAD") {
+		t.Errorf("at an end: the commit holds %q", files)
+	}
+	// And at a start, a pull and an open, which commit the same way.
+	os.WriteFile(c+"/.git/cadrei-memory-index.lock", nil, 0o644)
+	os.WriteFile(c+"/.memory/next.md", []byte("next\n"), 0o644)
+	if !saveMemory(cadreis.Cadrei{Name: "work", Path: c}) {
+		t.Error("at a start: nothing was committed")
+	}
+}
+
+// Two ends at once both end cleanly, with one commit and the backup up
+// to date: the memory lock is let go before the push, so neither waits
+// out the other's.
+func TestTwoSessionsEndingAtOnce(t *testing.T) {
+	c, bare := endCrew(t)
+	crew := cadreis.Cadrei{Name: "work", Path: c}
+	os.WriteFile(c+"/.memory/late.md", []byte("late\n"), 0o644)
+	before := gitOut(c, "rev-parse", "HEAD")
+	done := make(chan struct{})
+	for range 2 {
+		go func() { endMemory(crew); done <- struct{}{} }()
+	}
+	<-done
+	<-done
+	// One commit for the note, not two.
+	if got := gitOut(c, "rev-list", "--count", before+"..HEAD"); got != "1" {
+		t.Errorf("%s commits for one note:\n%s", got, gitOut(c, "log", "-3", "--format=%s"))
+	}
+	if gitOut(bare, "rev-parse", "main") != gitOut(c, "rev-parse", "HEAD") || gitOut(c, "status", "--porcelain", "--", ".memory") != "" {
+		t.Error("the backup isn't up to date, or a note is left uncommitted")
+	}
+	// The lock is free again.
+	release, busy, err := lockMemory(crew, 0)
+	if busy || err != nil {
+		t.Fatalf("the memory lock is still held: %v", err)
+	}
+	release()
+}
+
+// The push at an end asks nothing in a window, and keeps an ssh command
+// the user set.
+func TestTheEndsPushAsksNothing(t *testing.T) {
+	c, _ := endCrew(t)
+	t.Setenv("GIT_SSH_COMMAND", "")
+	t.Setenv("GIT_SSH", "")
+	env := strings.Join(unattended(c), "\n")
+	for _, want := range []string{"GIT_ASKPASS=\n", "SSH_ASKPASS=\n", "SSH_ASKPASS_REQUIRE=never", "GCM_INTERACTIVE=never", "GIT_SSH_COMMAND=ssh -o BatchMode=yes"} {
+		if !strings.Contains(env+"\n", want) {
+			t.Errorf("no %q in:\n%s", want, env)
+		}
+	}
+	t.Setenv("GIT_SSH_COMMAND", "ssh -i ~/.ssh/work")
+	if strings.Contains(strings.Join(unattended(c), "\n"), "GIT_SSH_COMMAND") {
+		t.Error("the user's GIT_SSH_COMMAND was replaced")
+	}
+	os.Unsetenv("GIT_SSH_COMMAND")
+	exec.Command("git", "-C", c, "config", "core.sshCommand", "ssh -i ~/.ssh/work").Run()
+	if strings.Contains(strings.Join(unattended(c), "\n"), "GIT_SSH_COMMAND") {
+		t.Error("the crew's core.sshCommand was overridden")
+	}
+}
+
 // A member can't use the hook's command: the guard refuses cadrei hook in
 // any form, and the command does nothing in one.
 func TestMembersCantRunTheEndHook(t *testing.T) {

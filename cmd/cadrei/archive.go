@@ -422,12 +422,13 @@ func commitChanges(crew string) ([]byte, error) {
 
 // pushWithin pushes repo, through its pre-push check, with no prompts. At
 // the limit the push and everything it started (the check, ssh) are
-// stopped, so a hung push can't hold the archive.
-func pushWithin(repo string, limit time.Duration) ([]byte, error) {
+// stopped, so a hung push can't hold the archive. more adds to its
+// environment (the session end's push asks nothing in a window either).
+func pushWithin(repo string, limit time.Duration, more ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	c := gitx.Pushing(ctx, repo, "push", "-q", "origin", "HEAD")
-	c.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	c.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), more...)
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
 	c.WaitDelay = 2 * time.Second

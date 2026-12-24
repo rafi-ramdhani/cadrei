@@ -108,6 +108,17 @@ func git(crew string, args ...string) (string, error) {
 // nothing to commit, and never fails: it reports whether it committed.
 func Commit(crew, msg string) bool { return commit(crew, msg, true) }
 
+// ClearIndexLock removes a lock git left on the index Commit builds in
+// (a commit killed while git wrote it, by a shutdown say): with it there,
+// every later commit of the memory would do nothing. Only the holder of
+// the crew's memory lock may call it: no other commit of the memory can
+// be writing that index then, so the lock file is nobody's.
+func ClearIndexLock(crew string) {
+	if dir := gitDir(crew); dir != "" {
+		os.Remove(filepath.Join(dir, "cadrei-memory-index.lock"))
+	}
+}
+
 // CommitRemoval commits the removal of the crew's memory folder with msg,
 // and nothing else, as Commit does.
 func CommitRemoval(crew, msg string) bool {

@@ -81,8 +81,8 @@ func startEndWorker() {
 //
 //   - the crew keeps the memory, the user was told, and this isn't the
 //     session that told them (commitMemory's rule);
-//   - no other commit of the memory is under way (the memory lock, held
-//     through the push, so two ends don't push at once);
+//   - no other commit of the memory is under way (the memory lock, let go
+//     before the push, so a start or a pull meanwhile commits as usual);
 //   - for the push: the crew has a backup, its branch follows the branch
 //     of the same name on origin, it has commits that aren't there yet,
 //     and git isn't in the middle of something.
@@ -90,7 +90,11 @@ func startEndWorker() {
 // The push is a plain one, through the crew's pre-push check: never
 // forced, and with no pull, rebase or merge before it. One that origin
 // refuses (it has commits this machine lacks) or the check holds back
-// changes nothing, here or there.
+// changes nothing, here or there. Two ends at once may both push: git
+// takes one, and the other finds nothing left to send or is refused.
+//
+// Nobody is there to answer, so the push asks nothing, in a terminal or
+// in a window (unattended).
 func endMemory(c cadreis.Cadrei) {
 	if os.Getenv(envMemoryNotice) != "" || !memoryShared(c) {
 		return
@@ -99,13 +103,27 @@ func endMemory(c cadreis.Cadrei) {
 	if err != nil {
 		return
 	}
-	defer release()
 	crew := paths.Real(c.Path)
+	memory.ClearIndexLock(crew)
 	memory.Commit(crew, memoryCommit)
+	release()
 	if !memory.HasRemote(crew) || memory.Unpushed(crew) <= 0 || memory.Busy(crew) != "" || !followsOrigin(crew) {
 		return
 	}
-	pushWithin(crew, endPushLimit)
+	pushWithin(crew, endPushLimit, unattended(crew)...)
+}
+
+// unattended is the environment of a push nobody is there to answer for:
+// no program that asks for a password in a window (git's and ssh's
+// askpass, Git Credential Manager), and ssh in batch mode, unless the
+// user set an ssh command of their own.
+func unattended(crew string) []string {
+	env := []string{"GIT_ASKPASS=", "SSH_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "GCM_INTERACTIVE=never"}
+	own, _ := gitx.Reading(crew, "config", "core.sshCommand").Output()
+	if os.Getenv("GIT_SSH_COMMAND") == "" && os.Getenv("GIT_SSH") == "" && strings.TrimSpace(string(own)) == "" {
+		env = append(env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+	}
+	return env
 }
 
 // followsOrigin reports whether the crew's branch follows the branch of
