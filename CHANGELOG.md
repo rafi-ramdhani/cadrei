@@ -31,6 +31,8 @@ All notable changes are listed here. The project follows [Semantic Versioning](h
 
 ### New
 
+- **`cadrei doctor`** lists what's missing on this machine for cadrei and your crew, each with the command that fixes it. It only looks and changes nothing. Say what your crew needs with `NEEDS=` in its `cadrei.conf` (`plugin:<name>`, `python:<module>`, `command:<name>`, `tailscale`) and every machine can check itself. It also sums up how your members' prompts ended, and points out any that were answered in a member's window. Exit code `0` is nothing to fix, `1` is something to look at, `2` is it didn't run. Your orchestrator can run it without asking.
+- **`needs: chrome` in a member's file.** Claude Code's Chrome extension connects to one chat at a time, so a member that uses the browser has to run `/chrome` in its own window. With `needs: chrome` at the top of its file, `cadrei up` says so when it starts, and `cadrei doctor` checks the extension is installed.
 - **Your orchestrator hears about a waiting member right away.** While members run, it keeps `cadrei answer --wait` going in the background: it waits until something new is waiting on you, shows it, and ends, and Claude Code wakes your orchestrator when it does. So you hear about a prompt even when you haven't typed anything. Each request is shown once, and one that comes in between two waits still shows. The team status reminds your orchestrator to start one when it isn't running. `cadrei answer --wait --timeout 30m` stops waiting after a while.
 - **A badge in your orchestrator's tmux bar.** While anything waits on you, the bar says `! 2 waiting`.
 - **`cadrei answer <code>`** shows just that one request, with the line that answers it.
