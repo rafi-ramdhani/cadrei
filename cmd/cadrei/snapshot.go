@@ -40,7 +40,9 @@ var preAllowed = []string{"cadrei ls", "cadrei ls --json", "cadrei ls --all", "c
 	"cadrei answer", "cadrei answer --wait",
 	// What the crew's other machines pushed, at each session start. It
 	// never force-pushes, and it says which files came in changed.
-	"cadrei pull"}
+	"cadrei pull",
+	// It only looks: what's missing here, with the fix for each.
+	"cadrei doctor"}
 
 // opening is what only the launch knows: where the orchestrator opens
 // (tmux, tmux-inside, terminal, or hook for a chat the every-chat hook

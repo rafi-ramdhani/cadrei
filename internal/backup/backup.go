@@ -431,6 +431,18 @@ func OwnHook(file, binary string) bool {
 	return ok && b == binary
 }
 
+// Foreign reports whether a cadrei repository has a pre-push hook that
+// isn't cadrei's, which Install would leave alone (ErrForeign). It only
+// reads.
+func Foreign(repo string) bool {
+	file, err := hookFile(repo)
+	if err != nil {
+		return false
+	}
+	raw, err := os.ReadFile(file)
+	return err == nil && !bytes.Contains(raw, []byte(marker))
+}
+
 // Installed reports whether a cadrei repository has cadrei's pre-push hook.
 func Installed(repo string) bool {
 	file, err := hookFile(repo)

@@ -100,6 +100,7 @@ func init() {
 		{name: "restore", usage: "[<archive>]", summary: "bring back a setup you packed away", group: "Setup", run: runRestore},
 
 		{name: "--check", summary: "the full health check", group: "Health", run: runCheck},
+		{name: "doctor", summary: "what's missing on this machine for cadrei and your crew, and how to fix each (changes nothing)", group: "Health", run: runDoctor},
 
 		{name: "ls --json", shown: "ls [--all] [--json [--watch] [--json-version 1]]", summary: "the status screen's data, for your orchestrator and other programs (--watch keeps it coming)", group: "Data", run: runLsJSON},
 
