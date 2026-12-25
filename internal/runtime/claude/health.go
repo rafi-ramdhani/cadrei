@@ -403,6 +403,26 @@ func (hooks) SnapshotSettings(dir, binary, memory string) (string, error) {
 	if binary != "" {
 		fields = append(fields, "hooks", orchestratorHooks(binary))
 	}
+	// The orchestrator's file tools stay out of the two places that hold
+	// what trust rests on: this machine's cadrei settings (trust.json and
+	// its counts), and this build folder (this file with its guard, the
+	// members' records and the trust log). Edit rules cover the Write tool
+	// too, and both are written out. A shell command can still reach them:
+	// the guard names the trust files, and nothing here is a sandbox.
+	var deny []*jsonx.Value
+	for _, d := range []string{cadreis.ConfigDir(), dir} {
+		// As written and where it really is: a link names two places.
+		places := []string{d}
+		if real := paths.Real(d); real != d {
+			places = append(places, real)
+		}
+		for _, place := range places {
+			for _, tool := range []string{"Edit", "Write"} {
+				deny = append(deny, jsonx.String(tool+"(/"+place+"/**)"))
+			}
+		}
+	}
+	fields = append(fields, "permissions", jsonx.NewObject("deny", &jsonx.Value{Kind: jsonx.Array, Items: deny}))
 	root := jsonx.NewObject(fields...)
 	return path, fsx.WriteFile(path, jsonx.Format(root, "  "), 0o600)
 }

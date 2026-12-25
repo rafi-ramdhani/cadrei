@@ -24,6 +24,7 @@ import (
 	"github.com/rafi-ramdhani/cadrei/internal/paths"
 	"github.com/rafi-ramdhani/cadrei/internal/runtime"
 	"github.com/rafi-ramdhani/cadrei/internal/session"
+	"github.com/rafi-ramdhani/cadrei/internal/trust"
 )
 
 // cadrei answer: the user answers a member's permission prompt or question
@@ -41,6 +42,7 @@ type waitingOn struct {
 	session, window     string // the member's tmux window, as tmux has it
 	name                string // the member's name, its state file's
 	dir                 string // the folder it was started in, when known
+	home                string // its crew's folder, when known
 	since               time.Time
 	req                 *session.Request
 }
@@ -106,7 +108,7 @@ func waitingIn(views []sessionView) []waitingOn {
 					req = &whole
 				}
 				out = append(out, waitingOn{team: v.Team, project: v.Project, role: m.Role, session: v.info.Name, window: m.window,
-					name: m.name, dir: dir, since: m.status.Since, req: req})
+					name: m.name, dir: dir, home: v.info.Home, since: m.status.Since, req: req})
 			}
 		}
 	}
@@ -416,8 +418,12 @@ func (w *waitingOn) note() string {
 		}
 		return who + lead + strings.Join(parts, " ") + " The user answers by typing ! cadrei answer " + w.req.Code +
 			" and one answer per question, in order, several picks for one joined by commas (" + partsExample(w.req) + ")."
+	case w.req.Kind == session.ForQuestion && answerable(w.req) && w.trusted():
+		// Cadrei's mark comes first, before any of the member's text.
+		return trustMark + " " + who + " asks a routine question: " + w.req.Question + " Options: " + described(w.req) +
+			". Trust is on, so you may pick one yourself with cadrei answer " + w.req.Code + " <n>, by the skill's Trust section. When that section says to ask, the user picks by typing ! cadrei answer " + w.req.Code + " <n>."
 	case w.req.Kind == session.ForQuestion && answerable(w.req):
-		return who + " asks: " + w.req.Question + " Options: " + numbered(w.req) + ". The user picks one by typing ! cadrei answer " + w.req.Code + " <n>."
+		return who + " asks: " + w.req.Question + " Options: " + described(w.req) + ". The user picks one by typing ! cadrei answer " + w.req.Code + " <n>."
 	case w.req.Kind == session.ForQuestion:
 		return who + " asks: " + w.req.Question + window
 	case w.req.Kind == session.ForPrompt && answerable(w.req):
@@ -617,7 +623,15 @@ func runAnswer(e *env) int {
 	// window still goes back to its size, and a mark with no key pressed
 	// comes off.
 	build := rt.BuildDir(r.Path)
-	mark := &answerMark{}
+	// Under trust: whether this answer is logged, and whether the guard
+	// allowed it with no press. One it allowed is checked again here, all
+	// of it, and nothing is pressed when a check fails.
+	ta := trustOf(rt, r, build, w, choice)
+	if why := ta.recheck(screen); why != "" {
+		return e.failWith("Trust doesn't cover that answer anymore ("+why+"), and nobody pressed for it, so I didn't press anything.",
+			"Run the same command again, and cadrei asks the user.")
+	}
+	mark := &answerMark{trust: ta}
 	stop := make(chan os.Signal, 1)
 	done := make(chan struct{})
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
@@ -647,6 +661,12 @@ func runAnswer(e *env) int {
 	case !open:
 		return e.failWith(nothingWaiting(code, cmd))
 	}
+	// A covered question's answer is written down before its key, and its
+	// screen is read once more, now that the mark is on, right before it.
+	if why := ta.begin(t, mark); why != "" {
+		answering(build, w, false)
+		return e.failWith(why)
+	}
 	if w.req.Kind == session.ForSafeguard {
 		return e.answerStop(w, build, choice)
 	}
@@ -657,6 +677,7 @@ func runAnswer(e *env) int {
 	if !mark.press() {
 		return 1
 	}
+	ta.step("key")
 	if picks, ok := partPicks(w.req, choice); ok && many(w.req) {
 		if why := answerSteps(t, w, picks); why != "" {
 			answering(build, w, false)
@@ -671,6 +692,7 @@ func runAnswer(e *env) int {
 		}
 	} else if err := t.SendKeys(w.session, w.window, false, key); err != nil {
 		answering(build, w, false)
+		ta.end(trust.NotPressed("the key failed"), false)
 		return e.fail("%s", err)
 	}
 	// Gone once the screen no longer shows it: for questions answered one
@@ -701,9 +723,11 @@ func runAnswer(e *env) int {
 	}
 	if !gone {
 		answering(build, w, false)
+		ta.end(trust.StillUp, true)
 		e.warn("", "I pressed your answer, but the prompt is still on the "+w.role+"'s screen. Check its window: "+cmd(w.attach()))
 		return 1
 	}
+	ta.end(trust.Gone, true)
 	answered(build, w, choice, pressed)
 	verb, object, _ := act(w.req)
 	label, isPick := approvalPick(w.req, choice)
@@ -742,6 +766,7 @@ func stopAnswer(build string, w *waitingOn, m *answerMark, restore func()) {
 	m.stopped = true
 	if m.marked && !m.pressing {
 		answering(build, w, false)
+		m.trust.end(trust.NotPressed("it was stopped"), false)
 	}
 }
 
@@ -752,6 +777,10 @@ func stopAnswer(build string, w *waitingOn, m *answerMark, restore func()) {
 type answerMark struct {
 	mu                        sync.Mutex
 	marked, pressing, stopped bool
+	// trust is the answer's part under trust (nil for none), and took the
+	// guard's stamp the mark found on the request and used up.
+	trust *trustAnswer
+	took  *session.Stamp
 }
 
 // mark writes the answering mark on w's request, as answering does, and
@@ -762,7 +791,7 @@ func (m *answerMark) mark(build string, w *waitingOn) (open, stopped bool, err e
 	if m.stopped {
 		return false, true, nil
 	}
-	open, err = answering(build, w, true)
+	open, m.took, err = markAnswering(build, w, true, m.trust.by())
 	m.marked = open && err == nil
 	return open, false, err
 }
@@ -834,8 +863,16 @@ func fitSize(w *waitingOn) (width, height int) {
 // It reports whether the request is still open, and an error when the
 // state couldn't be changed (its lock stayed busy, say).
 func answering(build string, w *waitingOn, on bool) (bool, error) {
+	open, _, err := markAnswering(build, w, on, session.AnswerByUser)
+	return open, err
+}
+
+// markAnswering is answering, with who gives the answer (by) for the
+// prompt log. Putting the mark on uses up the guard's stamp on the
+// request, if it has one: took is that stamp, as it was under the lock.
+func markAnswering(build string, w *waitingOn, on bool, by string) (open bool, took *session.Stamp, err error) {
 	found := false
-	_, _, err := session.ChangeState(build, w.name, 2*time.Second, func(st *session.State) *session.State {
+	_, _, err = session.ChangeState(build, w.name, 2*time.Second, func(st *session.State) *session.State {
 		i := slices.IndexFunc(st.Requests(), func(r *session.Request) bool { return r.Code == w.req.Code })
 		if i < 0 {
 			return st
@@ -844,14 +881,15 @@ func answering(build string, w *waitingOn, on bool) (bool, error) {
 		next := *st
 		next.Open = slices.Clone(st.Open)
 		marked := *st.Open[i]
-		marked.Answering = time.Time{}
+		marked.Answering, marked.AnsweringBy = time.Time{}, ""
 		if on {
-			marked.Answering = time.Now()
+			marked.Answering, marked.AnsweringBy = time.Now(), by
+			took, marked.Trusted = marked.Trusted, nil
 		}
 		next.Open[i] = &marked
 		return &next
 	})
-	return found && err == nil, err
+	return found && err == nil, took, err
 }
 
 // answered ends w's request in its member's state, under the member's
@@ -979,6 +1017,12 @@ func (e *env) showRequest(w *waitingOn) {
 		e.say("%s", "  "+code+"  "+capital(w.place())+" asks: "+w.req.Question)
 		for i, o := range w.req.Options {
 			e.say("%s", fmt.Sprintf("         %d. %s", i+1, o))
+			if i < len(w.req.Descriptions) && w.req.Descriptions[i] != "" {
+				e.say("%s", "            "+w.req.Descriptions[i])
+			}
+		}
+		if w.trusted() {
+			e.say("%s", "       Routine, and cadrei trust is on: your orchestrator may answer this one for you.")
 		}
 		e.say("%s", "       "+pad("Answer:")+cmd("cadrei answer "+code+" 1"))
 	case w.req.Kind == session.ForQuestion:

@@ -70,7 +70,7 @@ func TestStateEvent(t *testing.T) {
 		`{"hook_event_name":"PermissionDenied","tool_name":"WebFetch","cwd":"relative","tool_input":{"url":"https://example.com"}}`: {Name: runtime.EvDenied,
 			Request: &runtime.Request{Tool: "WebFetch", Summary: "https://example.com"}},
 		`{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Ship?","options":[{"label":"Yes"},{"label":"No"}]}]}}`: {Name: runtime.EvToolUse, Question: true,
-			Request: &runtime.Request{Tool: "AskUserQuestion", Question: "Ship?", Options: []string{"Yes", "No"}}},
+			Request: &runtime.Request{Tool: "AskUserQuestion", Question: "Ship?", Options: []string{"Yes", "No"}, Descriptions: []string{"", ""}}},
 		`{"hook_event_name":"Notification","notification_type":"idle_prompt"}`:                   {Name: runtime.EvIdleReminder},
 		`{"hook_event_name":"StopFailure","error":"rate_limit"}`:                                 {Name: runtime.EvStopFailure},
 		`{"hook_event_name":"SessionEnd","session_id":"not-an-id","transcript_path":"relative"}`: {Name: runtime.EvEnd},
@@ -132,7 +132,8 @@ func TestARequestIsWhatClaudeCodePassed(t *testing.T) {
 		{"WebFetch", `{"url":"https://example.com/x","prompt":"read"}`, runtime.Request{Tool: "WebFetch", Summary: "https://example.com/x"}},
 		{"mcp__files__upload", `{"path": "/w/resume.pdf"}`, runtime.Request{Tool: "mcp__files__upload", Summary: `mcp__files__upload {"path":"/w/resume.pdf"}`}},
 		{"AskUserQuestion", `{"questions": [{"question": "Upload the test file to the signing site?", "header": "Upload", "options": [{"label": "Yes", "description": "Upload the test file to the signing site."}, {"label": "No", "description": "Do not upload the test file."}], "multiSelect": false}]}`,
-			runtime.Request{Tool: "AskUserQuestion", Question: "Upload the test file to the signing site?", Options: []string{"Yes", "No"}}},
+			runtime.Request{Tool: "AskUserQuestion", Question: "Upload the test file to the signing site?", Options: []string{"Yes", "No"},
+				Header: "Upload", Descriptions: []string{"Upload the test file to the signing site.", "Do not upload the test file."}, Exact: true}},
 		// W7 (PR B): a multi-select question, or several questions, keep
 		// each question as a part, answered from the orchestrator.
 		{"AskUserQuestion", `{"questions": [{"question": "Which?", "options": [{"label": "A"}, {"label": "B"}], "multiSelect": true}]}`,
@@ -148,7 +149,13 @@ func TestARequestIsWhatClaudeCodePassed(t *testing.T) {
 		{"AskUserQuestion", `{"questions": [{"question": "Pick", "options": [{"label": "1"}, {"label": "2"}, {"label": "3"}, {"label": "4"}, {"label": "5"}, {"label": "6"}, {"label": "7"}]}]}`,
 			runtime.Request{Tool: "AskUserQuestion", Question: "Pick", Options: []string{"1", "2", "3", "4", "5", "6"}, Multi: true}},
 	} {
-		if got := ev(tc.tool, tc.input); got == nil || !reflect.DeepEqual(*got, tc.want) {
+		got := ev(tc.tool, tc.input)
+		// The descriptions and what makes a question exact are checked
+		// in TestAnExactQuestion.
+		if got != nil && tc.want.Descriptions == nil {
+			got.Descriptions = nil
+		}
+		if got == nil || !reflect.DeepEqual(*got, tc.want) {
 			t.Errorf("%s %s: %+v", tc.tool, tc.input, got)
 		}
 	}

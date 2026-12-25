@@ -566,6 +566,9 @@ func (o resumableOps) ShellCall(io.Reader) (runtime.ShellCall, error) {
 	return runtime.ShellCall{}, nil
 }
 func (o resumableOps) Ask(string) []byte                     { return nil }
+func (o resumableOps) Allow(string) []byte                   { return nil }
+func (o resumableOps) AllowKnown(string) bool                { return false }
+func (o resumableOps) OwnTranscript(string) string           { return "" }
 func (o resumableOps) SessionSettings(string) (string, bool) { return "", false }
 func (o resumableOps) InSession() bool                       { return false }
 func (o resumableOps) Sent(io.Reader) (runtime.Sent, bool)   { return runtime.Sent{}, false }

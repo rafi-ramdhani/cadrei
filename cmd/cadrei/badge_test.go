@@ -95,14 +95,15 @@ func TestTheOrchestratorsBarShowsWhatsWaiting(t *testing.T) {
 }
 
 // The badge goes first on the right of the bar, its styles kept out of
-// the conditional's commas, and plain without colors.
+// the conditional's commas, and plain without colors. After it, "trust
+// on" while the user has trust on, with no count.
 func TestTheBadgeLook(t *testing.T) {
 	look := session.Badged([]session.Option{{Name: "status-right", Value: "keys"}, {Name: "status-right-length", Value: "60"}}, false)
-	if look[0].Value != "#{?@cadrei_waiting,#[bold bg=#A9502F fg=#FAF8F4] ! #{@cadrei_waiting} waiting #[default] ,}keys" || look[1].Value != "80" {
+	if look[0].Value != "#{?@cadrei_waiting,#[bold bg=#A9502F fg=#FAF8F4] ! #{@cadrei_waiting} waiting #[default] ,}#{?@cadrei_trust,trust on · ,}keys" || look[1].Value != "80" {
 		t.Errorf("look: %+v", look)
 	}
 	plain := session.Badged([]session.Option{{Name: "status-right", Value: "keys"}}, true)
-	if plain[0].Value != "#{?@cadrei_waiting,#[bold]! #{@cadrei_waiting} waiting#[nobold] · ,}keys" {
+	if plain[0].Value != "#{?@cadrei_waiting,#[bold]! #{@cadrei_waiting} waiting#[nobold] · ,}#{?@cadrei_trust,trust on · ,}keys" {
 		t.Errorf("plain: %+v", plain)
 	}
 }

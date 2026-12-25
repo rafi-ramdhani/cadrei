@@ -10,6 +10,7 @@ import (
 	"github.com/rafi-ramdhani/cadrei/internal/framework"
 	"github.com/rafi-ramdhani/cadrei/internal/paths"
 	"github.com/rafi-ramdhani/cadrei/internal/runtime"
+	"github.com/rafi-ramdhani/cadrei/internal/trust"
 )
 
 // devHomeRefusal says why a development build won't run, or "": it runs
@@ -69,6 +70,11 @@ func devGuard() bool {
 	if why := devHomeRefusal(kind); why != "" {
 		os.Stderr.WriteString("cadrei: " + why + "\n")
 		return false
+	}
+	// A development build on a scratch HOME keeps its trust files there,
+	// never in the account's own home: that HOME is the one it reads.
+	if kind == "dev" && os.Getenv("CADREI_DEV_REAL_HOME") != "1" {
+		trust.HomeOK = func() bool { return true }
 	}
 	if s := devSocket(kind); s != "" {
 		os.Setenv("CADREI_TMUX_SOCKET", s)

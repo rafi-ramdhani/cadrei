@@ -33,6 +33,9 @@ type PromptEntry struct {
 	Source string    `json:"source,omitempty"`
 	Event  string    `json:"event"`           // PromptOpened or PromptEnded
 	Ended  string    `json:"ended,omitempty"` // how, for PromptEnded
+	// By is who gave an answer by code: AnswerByTrust (the orchestrator,
+	// with no press by the user) or AnswerByUser.
+	By string `json:"by,omitempty"`
 }
 
 // Prompt log events, and how a request ended.
@@ -66,7 +69,7 @@ func LogPrompts(build, member string, prev, next *State, how func(code string) s
 	var lines []PromptEntry
 	for _, r := range prev.Requests() {
 		if r.Code != "" && !is[r.Code] {
-			ended := how(r.Code)
+			ended, by := how(r.Code), ""
 			switch {
 			case r.ByCode(now):
 				ended = EndedByCode
@@ -75,7 +78,13 @@ func LogPrompts(build, member string, prev, next *State, how func(code string) s
 				// and one not by its code was in its window.
 				ended = EndedInWindow
 			}
-			lines = append(lines, PromptEntry{T: now, Member: member, Code: r.Code, Kind: r.Kind, Tool: r.Tool, Source: r.Source, Event: PromptEnded, Ended: ended})
+			if ended == EndedByCode {
+				by = AnswerByUser
+				if r.AnsweringBy == AnswerByTrust {
+					by = AnswerByTrust
+				}
+			}
+			lines = append(lines, PromptEntry{T: now, Member: member, Code: r.Code, Kind: r.Kind, Tool: r.Tool, Source: r.Source, Event: PromptEnded, Ended: ended, By: by})
 		}
 	}
 	for _, r := range next.Requests() {

@@ -3,7 +3,9 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -158,6 +160,8 @@ func teamBlock(r *cadreis.Resolved, now time.Time, offer bool) string {
 	waiting := waitingIn(views)
 	if rt, err := runtime.Get(runtimeName()); err == nil {
 		showBadge(rt.BuildDir(r.Path), len(waiting))
+		// What went out under trust, until the user's own next prompt.
+		ask = trustBlock(r.Path, rt.BuildDir(r.Path)) + ask
 	}
 	if len(waiting) > 0 {
 		var b strings.Builder
@@ -218,6 +222,14 @@ func runHookTeamStatus(e *env) int {
 	}
 	done := make(chan string, 1)
 	stall, limit := teamStatusStallForTests, teamStatusLimit
+	// The prompt the hook runs for: the user's own ends the list of what
+	// was answered under trust, once this block has shown it.
+	var in struct {
+		Prompt string `json:"prompt"`
+	}
+	if e.stdin != nil {
+		json.NewDecoder(io.LimitReader(e.stdin, 1<<20)).Decode(&in)
+	}
 	go func() {
 		defer func() { recover() }()
 		time.Sleep(stall)
@@ -231,6 +243,11 @@ func runHookTeamStatus(e *env) int {
 		if err != nil {
 			done <- ""
 			return
+		}
+		if !notUsersPrompt(in.Prompt) {
+			// Noted after the block is built, so this block still lists
+			// what was answered before the user's prompt.
+			defer trustSeen(rt.BuildDir(r.Path), time.Now())
 		}
 		// Members' states it can't read would make a line that's wrong:
 		// none instead.

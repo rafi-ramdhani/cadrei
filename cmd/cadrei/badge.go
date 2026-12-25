@@ -10,6 +10,7 @@ import (
 	"github.com/rafi-ramdhani/cadrei/internal/orchestrator"
 	"github.com/rafi-ramdhani/cadrei/internal/runtime"
 	"github.com/rafi-ramdhani/cadrei/internal/session"
+	"github.com/rafi-ramdhani/cadrei/internal/trust"
 )
 
 // The badge: the orchestrator's tmux status bar says "! 2 waiting" while
@@ -33,9 +34,22 @@ func refreshBadge(build string) {
 // showBadge sets the count to n, one already counted the way badgeCount
 // does.
 func showBadge(build string, n int) {
-	if name, _ := badgeOf(build); name != "" {
+	if name, home := badgeOf(build); name != "" {
 		setBadge(name, n)
+		// Trust turned on or off while the orchestrator is open shows on
+		// its bar at its next prompt.
+		if t, on := session.Default(), trustFlag(home); t.Option(name, session.TrustOption) != on {
+			t.SetOption(name, session.TrustOption, on)
+		}
 	}
+}
+
+// trustFlag is the status bar's option value for the crew at home.
+func trustFlag(home string) string {
+	if trust.On(home) {
+		return "1"
+	}
+	return "0"
 }
 
 // badgeOf is the tmux session of build's orchestrator and its crew's

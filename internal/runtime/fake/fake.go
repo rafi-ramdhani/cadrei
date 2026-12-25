@@ -263,11 +263,11 @@ func (sessions) Sent(input io.Reader) (runtime.Sent, bool) {
 func (sessions) SentContext(text string) []byte { return []byte(text + "\n") }
 
 func (sessions) ShellCall(input io.Reader) (runtime.ShellCall, error) {
-	var in struct{ Command, Mode string }
+	var in struct{ Command, Mode, Transcript string }
 	if err := json.NewDecoder(input).Decode(&in); err != nil {
 		return runtime.ShellCall{}, err
 	}
-	return runtime.ShellCall{Command: in.Command, Shell: true, Mode: in.Mode}, nil
+	return runtime.ShellCall{Command: in.Command, Shell: true, Mode: in.Mode, Transcript: in.Transcript}, nil
 }
 
 func (sessions) SessionSettings(string) (string, bool) { return "", false }
@@ -278,3 +278,13 @@ func (sessions) Ask(why string) []byte {
 	b, _ := json.Marshal(map[string]string{"ask": why})
 	return append(b, '\n')
 }
+
+func (sessions) Allow(why string) []byte {
+	b, _ := json.Marshal(map[string]string{"allow": why})
+	return append(b, '\n')
+}
+
+// AllowKnown: the fake's transcript names its own version.
+func (sessions) AllowKnown(transcript string) bool { return transcript == "fake-known" }
+
+func (sessions) OwnTranscript(string) string { return os.Getenv("CADREI_FAKE_TRANSCRIPT") }

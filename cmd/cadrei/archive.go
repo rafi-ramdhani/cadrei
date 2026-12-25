@@ -29,6 +29,7 @@ import (
 	"github.com/rafi-ramdhani/cadrei/internal/paths"
 	"github.com/rafi-ramdhani/cadrei/internal/project"
 	"github.com/rafi-ramdhani/cadrei/internal/runtime"
+	"github.com/rafi-ramdhani/cadrei/internal/trust"
 )
 
 // installLine is how to install cadrei again with install.sh.
@@ -322,6 +323,9 @@ func runArchive(e *env, yes, dry, keep bool) int {
 		a.Step("moved " + c.Name)
 	}
 	if _, err := os.Lstat(cadreis.ConfigDir()); err == nil {
+		// Trust never goes into an archive: a restore brings every crew
+		// back with it off.
+		trust.Forget()
 		// A linked config is moved as the link (7.8.1); the manifest keeps
 		// its target, so a restore knows the link is the one moved here.
 		if to, err := os.Readlink(cadreis.ConfigDir()); err == nil {
@@ -789,6 +793,9 @@ func (e *env) restoreArchive(rt runtime.Runtime, a cadreis.Archive) bool {
 			e.failWith("Couldn't bring back this machine's cadrei settings: " + err.Error() + ".")
 			return false
 		}
+		// An archive never holds trust, and one that does anyway (packed
+		// by hand, say) doesn't turn it on.
+		trust.Forget()
 	}
 	// What can't come back (the same name is there already) stays in the
 	// archive, named, and the archive isn't marked as brought back.

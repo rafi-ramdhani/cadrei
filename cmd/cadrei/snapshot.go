@@ -148,6 +148,7 @@ func snapshotOf(rt runtime.Runtime, r *cadreis.Resolved, o opening, now time.Tim
 	}
 	line("Stopped by safeguards", orNone(strings.Join(stopped, "; ")))
 	line("Waiting on the user", orNone(strings.Join(waiting, "; ")))
+	line("Trust", trustSnapshot(r.Path))
 	line("One-time grants left over", fmt.Sprint(onceGrants(rt, r.Path)))
 	line("Every-chat hook", everyChatHook(rt))
 	line("Git identity", identity(r.Path))

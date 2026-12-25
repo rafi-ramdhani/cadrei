@@ -85,6 +85,11 @@ func runPlain(e *env) int {
 	if !first {
 		e.openingNotes(r)
 	}
+	// Said at the terminal each time, by cadrei itself: a standing
+	// approval is easy to forget.
+	if line := trustOpenLine(r.Path); line != "" {
+		e.show("  ", line)
+	}
 	// After a first run, its screen has already checked the tools: the
 	// quick check runs, without what the screen said (D3, 3.6).
 	if first {
@@ -589,7 +594,7 @@ func (e *env) startTmux(r *cadreis.Resolved, c runtime.Command, lockPath string,
 		// The window stays when its command ends, until the start check,
 		// so a command that ends at once can say why (as a member's does).
 		err := t.Start(session.StartSpec{Session: name, Window: "orchestrator", Dir: c.Dir, Env: c.Env, Unset: c.Unset, Argv: c.Argv,
-			SessionOptions: append([]session.Option{{Name: "@cadrei_home", Value: r.Path}, {Name: "@cadrei_role", Value: "orchestrator"}, {Name: "@cadrei_version", Value: version}, {Name: session.WaitingOption, Value: waiting}}, look...),
+			SessionOptions: append([]session.Option{{Name: "@cadrei_home", Value: r.Path}, {Name: "@cadrei_role", Value: "orchestrator"}, {Name: "@cadrei_version", Value: version}, {Name: session.WaitingOption, Value: waiting}, {Name: session.TrustOption, Value: trustFlag(r.Path)}}, look...),
 			WindowOptions:  append([]session.Option{{Name: "remain-on-exit", Value: "on"}}, windowLook...)})
 		if err != nil {
 			return err
