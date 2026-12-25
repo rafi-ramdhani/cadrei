@@ -111,7 +111,7 @@ cadrei attach dev my-app
 
 Answers a member that's waiting on you: a permission prompt (`yes` or `no`), or a question (the number of your pick). With no code, it shows who's waiting, with the line that answers each. Each request has a short code, so an answer never lands on a prompt that changed in the meantime.
 
-Your orchestrator runs it for you, and Claude Code asks you first, in its own permission prompt: your Yes there is the answer. You can also type it yourself, in your own terminal or as `! cadrei answer 7f3 yes` in your orchestrator. It refuses in a member, and in a chat it recognizes as Claude Code other than the orchestrator cadrei opened.
+Your orchestrator runs it for you, and Claude Code asks you first, in its own permission prompt: your Yes there is the answer. The one exception is a routine question while `cadrei trust` is on (see below): there your orchestrator's answer goes out with no ask, and cadrei writes it down. You can also type it yourself, in your own terminal or as `! cadrei answer 7f3 yes` in your orchestrator. It refuses in a member, and in a chat it recognizes as Claude Code other than the orchestrator cadrei opened.
 
 ```text
 $ cadrei answer
@@ -262,6 +262,44 @@ cadrei allow remove 2
 ```
 
 A running member keeps the grants it started with. `cadrei allow` tells you which members to restart, and a restart picks up the same chat.
+
+### `cadrei trust`
+
+Says whether trust is on for this crew, since when, and how many answers were your orchestrator's. Trust is your say-so that your orchestrator may answer your members' routine questions for you, with no press from you. It's off until you turn it on. It only covers a question a member marked routine (the header `Routine`): one question with one pick, short enough for cadrei to show whole, with no preview and nothing that looks like a password or a key, from a member in `default` or `acceptEdits` mode. It never covers a permission prompt, a plan approval, a start-up screen, a guard stop or a question without that mark, and a member in auto mode isn't covered yet. It's not `cadrei project trust`, which is about a project's folder.
+
+You can run it anywhere but in a member, also as `! cadrei trust` in your orchestrator, and your orchestrator may run it too. The guide has the whole story: [Letting your orchestrator answer routine questions](guide.md#letting-your-orchestrator-answer-routine-questions).
+
+```bash
+cadrei trust
+```
+
+### `cadrei trust on`
+
+Turns trust on for this crew, on this machine. It works only in your own terminal, outside Claude Code: it shows what it covers and never covers, then waits for you to type the word `on`. Anything else leaves it off. Typing `! cadrei trust on` in your orchestrator is refused, and your orchestrator and your members can't run it. It stays on until you turn it off. It's kept in `~/.cadrei/config/trust.json`, never in your crew's git, and `cadrei uninstall` and `cadrei restore` leave it off. Run it again when cadrei says its counts can't be read: until then, nothing is answered for you.
+
+```bash
+cadrei trust on
+```
+
+### `cadrei trust off`
+
+Turns trust off, so every question comes to you again. It works anywhere but in a member: in a terminal, as `! cadrei trust off` in your orchestrator, or by asking your orchestrator.
+
+```bash
+cadrei trust off
+```
+
+### `cadrei trust log [--all]`
+
+Shows the answers to routine questions while trust was on, newest first: when, which member, the request's code, who answered (`your orchestrator` or `you`), the question and every option with `>` on the pick, and how it ended. It shows the 20 newest. It also says how many older lines were dropped when the log got too big, and warns when lines are missing that cadrei didn't drop itself.
+
+| Option | What it does |
+|---|---|
+| `--all` | every answer cadrei still has, the older file included |
+
+```bash
+cadrei trust log --all
+```
 
 ## Backups and restore
 
