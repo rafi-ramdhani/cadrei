@@ -88,7 +88,7 @@ func devSocket(kind string) string {
 
 // readsOnly are the commands a user expects only to read: they never move
 // 0.2.0's notes in, which writes and commits in each crew.
-var readsOnly = map[string]bool{"help": true, "--version": true, "--check": true, groupHelpName: true}
+var readsOnly = map[string]bool{"help": true, "--version": true, "--check": true, "doctor": true, groupHelpName: true}
 
 // movesIn reports whether a command moves 0.2.0's notes in first: every
 // one but the hooks (which run on their own, often, and must be quick) and

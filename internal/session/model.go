@@ -59,6 +59,65 @@ func MemberChoice(file string) Choice {
 	return ChoiceFrom(keys["model"], keys["effort"], FromMember)
 }
 
+// NeedChrome is the need a member file names when the member works in
+// Chrome (needs: chrome), and ChromeNote is what its start says then: the
+// browser connects to each session on its own, so a member isn't
+// connected until that's run in its own window. Only the user can: nobody
+// else types into a member's window.
+const (
+	NeedChrome = "chrome"
+	ChromeNote = "you run /chrome in its window"
+)
+
+// MemberNeeds is what a member file's front matter says the member needs
+// (needs: chrome): its words, split at commas and spaces.
+func MemberNeeds(file string) []string {
+	value, _ := NeedsLine(file)
+	return Needs(value)
+}
+
+// NeedsLine is the value of a member file's needs key, written in any
+// case (needs, Needs), and whether the front matter has the key. The
+// forms on one line are read: chrome, "chrome", chrome, other and
+// [chrome, other]. A list on the lines under the key (- chrome) isn't:
+// the key then has no value here, which the doctor points out.
+func NeedsLine(file string) (value string, has bool) {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return "", false
+	}
+	keys, _ := FrontMatter(raw)
+	for k, v := range keys {
+		if strings.EqualFold(k, "needs") {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// Needs splits a list of needs, a member's or a crew's, into its words:
+// at commas and spaces, with the brackets and quotes of a one-line list
+// taken off.
+func Needs(list string) []string {
+	var out []string
+	for _, w := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+		if w = strings.Trim(w, `[]"'`); w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// NeedsChrome reports whether needs names Chrome, in any case.
+func NeedsChrome(needs []string) bool {
+	for _, n := range needs {
+		if strings.EqualFold(n, NeedChrome) {
+			return true
+		}
+	}
+	return false
+}
+
 // FrontMatter splits a member file into its front matter's keys and the
 // rest. There's front matter only when the first line is --- and a closing
 // --- comes within the first 20 lines; the rest then starts at the first

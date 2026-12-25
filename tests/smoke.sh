@@ -968,6 +968,51 @@ check "and is refused the second time" bash -c "cadrei restore '$A' 2>&1 | flat 
 git -C "$C" reset -q --hard HEAD~1
 git -C "$C" remote remove origin
 
+echo "doctor and needs: chrome (0.2.3)"
+cd "$C"
+cp "$C/cadrei.conf" "$T/conf.saved"
+cp "$C/members/dev/engineer.md" "$T/engineer.saved"
+out=$(cadrei doctor 2>&1) || true
+check "doctor names its parts" bash -c "grep -q '^Cadrei and Claude Code\$' <<<\"\$1\" && grep -q '^Prompts\$' <<<\"\$1\"" _ "$out"
+check "with no needs, it prints nothing for them" bash -c "! grep -q 'needs (NEEDS' <<<\"\$1\" && ! grep -q '^Chrome\$' <<<\"\$1\"" _ "$out"
+# A stand-in tailscale that is connected, and prints what must not show.
+printf '#!/bin/sh\necho smoke-machine-name\nexit 0\n' > "$T/bin/tailscale" && chmod +x "$T/bin/tailscale"
+printf 'NEEDS=command:git,command:nosuchtool-smoke,python:json,python:nosuchmodule_smoke,plugin:nosuchplugin-smoke,tailscale,sql:thing\n' >> "$C/cadrei.conf"
+doctor_code=0
+out=$(cadrei doctor 2>&1) || doctor_code=$?
+out=$(flat <<<"$out")
+check "a missing need makes it exit 1" test "$doctor_code" = 1
+check "it finds a command and a Python module that are there" bash -c "grep -q 'git is on your PATH' <<<\"\$1\" && grep -q 'The Python module json is installed' <<<\"\$1\"" _ "$out"
+check "a missing command comes with how to install it" grep -q "nosuchtool-smoke isn't on your PATH. Install " <<<"$out"
+check "a missing Python module comes with its command" grep -q "The Python module nosuchmodule_smoke isn't installed. Install it, for example with python3 -m pip install nosuchmodule_smoke" <<<"$out"
+check "a missing plugin comes with its command" grep -q "The Claude Code plugin nosuchplugin-smoke isn't installed. Install it with claude plugin install nosuchplugin-smoke" <<<"$out"
+check "tailscale is asked, and what it prints isn't shown" bash -c "grep -q 'Tailscale is connected' <<<\"\$1\" && ! grep -q smoke-machine-name <<<\"\$1\"" _ "$out"
+check "a need it can't check says so, and the rest still runs" grep -q "Cadrei doesn't know how to check sql:thing." <<<"$out"
+check "it says nothing was changed" grep -q "Nothing was changed." <<<"$out"
+check "it left the crew as it was" bash -c "test -z \"\$(git -C '$C' status --porcelain -- . ':!cadrei.conf')\""
+rm "$T/bin/tailscale"
+cp "$T/conf.saved" "$C/cadrei.conf"
+# needs: chrome in a member's file.
+{ printf -- '---\nneeds: chrome\n---\n'; cat "$T/engineer.saved"; } > "$C/members/dev/engineer.md"
+out=$(cadrei doctor 2>&1) || true
+check "doctor checks the Chrome extension for a member that needs it" grep -q "Chrome extension.*dev/engineer needs it" <<<"$(flat <<<"$out")"
+out=$(cadrei up dev/engineer app 2>&1)
+check "up says the user runs /chrome in that member's window" grep -q "It works in Chrome: you run /chrome in its window" <<<"$(flat <<<"$out")"
+printf 'NEEDS=command:git, tailscale\n' >> "$C/cadrei.conf"
+doctor_code=0
+out=$(cadrei doctor 2>&1) || doctor_code=$?
+check "a NEEDS line it can't read is said, and makes it exit 1" bash -c "test '$doctor_code' = 1 && grep -q \"Couldn't read NEEDS in cadrei.conf\" <<<\"\$1\" && ! grep -q 'Everything looks good' <<<\"\$1\"" _ "$(flat <<<"$out")"
+cp "$T/conf.saved" "$C/cadrei.conf"
+cadrei stop --all --yes >/dev/null
+cp "$T/engineer.saved" "$C/members/dev/engineer.md"
+doctor_code=0
+CADREI_MEMBER=demo-dev-app-engineer cadrei doctor >/dev/null 2>&1 || doctor_code=$?
+check "a member can't run the doctor (exit 2)" test "$doctor_code" = 2
+doctor_code=0
+cadrei doctor --fix >/dev/null 2>&1 || doctor_code=$?
+check "and it takes nothing after its name (exit 2)" test "$doctor_code" = 2
+cd "$T"
+
 echo "the memory at a session's end (0.2.3)"
 # The crew keeps its orchestrator's memory, the user was told (the first
 # open), and it's committed (the second). The backup is a bare repo here.
