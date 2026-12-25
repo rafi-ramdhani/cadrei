@@ -116,6 +116,7 @@ func init() {
 		{name: "hook pre-push", hidden: true, run: runHookPrePush},
 		{name: "hook guard", hidden: true, run: runHookGuard},
 		{name: "hook notify", hidden: true, run: runHookNotify},
+		{name: "hook end", hidden: true, run: runHookEnd},
 	}
 }
 

@@ -108,6 +108,26 @@ func git(crew string, args ...string) (string, error) {
 // nothing to commit, and never fails: it reports whether it committed.
 func Commit(crew, msg string) bool { return commit(crew, msg, true) }
 
+// ClearIndexLock removes a lock git left on the index Commit builds in
+// (a commit killed while git wrote it, by a shutdown say): with it there,
+// every later commit of the memory would do nothing. Only the holder of
+// the crew's memory lock may call it: commits of the memory are the only
+// writers of that index (a pull's set-aside has asideIndex), and each
+// holds that lock, so the lock file is nobody's then.
+func ClearIndexLock(crew string) {
+	if dir := gitDir(crew); dir != "" {
+		os.Remove(filepath.Join(dir, commitIndex+".lock"))
+	}
+}
+
+// The index files cadrei builds trees in, in the crew's git folder, apart
+// from the user's index: one for commits of the memory, under the memory
+// lock, and one for a pull that sets notes aside, which holds no lock.
+const (
+	commitIndex = "cadrei-memory-index"
+	asideIndex  = "cadrei-aside-index"
+)
+
 // CommitRemoval commits the removal of the crew's memory folder with msg,
 // and nothing else, as Commit does.
 func CommitRemoval(crew, msg string) bool {
@@ -134,7 +154,7 @@ func commit(crew, msg string, attributes bool) bool {
 	// An edit the user staged in .gitattributes stays staged.
 	_, unstaged := git(crew, "diff", "--cached", "--quiet", "--", ".gitattributes")
 	userStaged := unstaged != nil
-	index := filepath.Join(dir, "cadrei-memory-index")
+	index := filepath.Join(dir, commitIndex)
 	defer os.Remove(index)
 	in := func(stdin string, args ...string) (string, error) {
 		c := gitx.Reading(crew, args...)
@@ -603,7 +623,10 @@ func setAside(crew, machine, aside string) (int, error) {
 	}
 	head, _ := git(crew, "rev-parse", "HEAD")
 	commits, _ := git(crew, "rev-list", "--reverse", base+"..HEAD")
-	index := filepath.Join(gitDir(crew), "cadrei-memory-index")
+	// An index of its own, not the one Commit builds in: a pull holds no
+	// memory lock here, and ClearIndexLock must never take git's lock
+	// away from under this rewrite.
+	index := filepath.Join(gitDir(crew), asideIndex)
 	defer os.Remove(index)
 	in := func(env []string, stdin string, args ...string) (string, error) {
 		c := gitx.Reading(crew, args...)
