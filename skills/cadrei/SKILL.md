@@ -35,7 +35,7 @@ Cadrei puts a "Right now" snapshot into this session when it opens (the crew, ho
 4. When the crew has a backup (the snapshot's `Backup` isn't `none set up`), bring in what your other machines saved, once, before you act on the user's first request: run `cadrei pull`, and push when `Backup` said commits weren't pushed (`git -C <crew folder> push`). Skip this while `Memory` ends with `notice not given yet`: your notes aren't committed yet, and a pull would stop on them. See "Your memory" for a pull or push that stops.
 5. For any project that is not `present`, tell the user once, then offer what fits: `not here` or `missing` (its folder is gone): clone it (`cadrei project sync`), or point to where it is now (`cadrei project link <name> <dir>`, suggesting `found` when it is set); or unlink it (`cadrei project unlink <name>`, which keeps the folder). `drive`: ask the user to connect the drive. Never unlink a project without the user's yes; cadrei never does it by itself.
 
-When cadrei opened this session, these commands are pre-allowed for you, in exactly these forms: `cadrei ls`, `cadrei ls --json`, `cadrei ls --all`, `cadrei ls --json --all`, `cadrei ls --all --json`, `cadrei allow`, `cadrei allow list`, `cadrei hook skip`, `cadrei answer` (the listing; an answer always asks the user), `cadrei answer --wait` (see Waiting on the user), `cadrei pull`. Use them as they are: no `CADREI_HOME=` prefix, no pipe, no redirect. Anything else asks the user first. In a chat the every-chat hook started, none is pre-allowed.
+When cadrei opened this session, these commands are pre-allowed for you, in exactly these forms: `cadrei ls`, `cadrei ls --json`, `cadrei ls --all`, `cadrei ls --json --all`, `cadrei ls --all --json`, `cadrei allow`, `cadrei allow list`, `cadrei hook skip`, `cadrei answer` (the listing; an answer always asks the user), `cadrei answer --wait` (see Waiting on the user), `cadrei pull`, `cadrei doctor` (it only looks: what's missing on this machine for cadrei and the crew, with the fix for each; run it when a member reports a missing plugin, tool or browser, or the user asks what's missing, and pass its findings on). Use them as they are: no `CADREI_HOME=` prefix, no pipe, no redirect. Anything else asks the user first. In a chat the every-chat hook started, none is pre-allowed.
 
 ## Launcher
 
@@ -100,6 +100,8 @@ Ctrl-b is tmux's default prefix key. When the snapshot's `Orchestrator opens in`
 6. Relay the result to the user. Summarize; do not paste long output that the user can open from a file.
 
 Interactive work (a live mock interview, a coding drill, a lesson) is better done by the user directly in the member's window. Point them to `cadrei attach <team> [project]` and the window name instead of relaying turn by turn.
+
+When `cadrei up` says a member works in Chrome ("you run /chrome in its window"), pass that on to the user as it is and never try it yourself: you can't type into a member's window, so only the user can run `/chrome` there.
 
 Members and this session keep their chats across restarts: `cadrei up` picks up a member's last chat when it can, and says so ("picked up where it left off") or that it started a fresh chat. `cadrei stop --fresh` makes the next start a fresh chat.
 

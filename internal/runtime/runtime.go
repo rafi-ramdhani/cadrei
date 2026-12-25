@@ -257,6 +257,18 @@ type MemoryOps interface {
 	Folders(dir string) []string
 }
 
+// NeedOps checks what a crew says it needs from the runtime. Every check
+// only reads files: it runs nothing and changes nothing.
+type NeedOps interface {
+	// Plugin reports whether the runtime has the plugin name installed,
+	// and the command that installs it. An error means it couldn't tell.
+	Plugin(name string) (installed bool, fix string, err error)
+	// Browser reports whether the runtime's browser extension is
+	// installed (for a member with needs: chrome), and how to get it. An
+	// error means it couldn't tell.
+	Browser() (installed bool, fix string, err error)
+}
+
 // ContextUse is how full a session's context is, as its transcript says.
 type ContextUse struct {
 	// Tokens is the size of the request behind the session's last reply:
@@ -534,6 +546,24 @@ type Probe struct {
 	Notice *Problem
 }
 
+// Problems are what a probe found wrong with the runtime, called title,
+// each with its fix from help: the full health check's and the doctor's.
+func (p Probe) Problems(title string, help InstallHelp) []Problem {
+	var out []Problem
+	switch {
+	case !p.Runs:
+		out = append(out, Problem{What: p.Says(title), Fatal: true, Fix: "Reinstall it with " + help.Reinstall})
+	case p.Login == LoggedOut:
+		out = append(out, Problem{What: p.Says(title), Fix: "Log in with " + help.Login + "."})
+	case p.Login != LoggedIn:
+		out = append(out, Problem{What: p.Says(title)})
+	}
+	if p.Notice != nil {
+		out = append(out, *p.Notice)
+	}
+	return out
+}
+
 // Says is what the checks say about the runtime, called title: that it
 // isn't installed, won't start, or how its login stands. The first run's
 // screen and the full health check both say it this way.
@@ -604,6 +634,7 @@ type Runtime interface {
 	Hooks() HookOps
 	Sessions() SessionOps
 	Memory() MemoryOps
+	Needs() NeedOps
 }
 
 var (

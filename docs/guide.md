@@ -225,6 +225,20 @@ effort: high
 
 `MODEL=` and `EFFORT=` in `cadrei.conf` set them for your whole crew, and a member's file wins over that. To try something once, ask your orchestrator ("start the writer on opus"), which runs `cadrei up` with `--model`. Effort is `low`, `medium`, `high`, `xhigh` or `max`. With nothing set, members use Claude Code's own defaults. Your orchestrator keeps its own model; switch it with `/model`, or set `ORCHESTRATOR_MODEL` in `cadrei.conf`.
 
+### A member that uses Chrome
+
+Claude Code's Chrome extension connects to one chat at a time. Running `/chrome` in your orchestrator doesn't connect your members: each one has to run `/chrome` in its own window. Tell cadrei which members use the browser, in the same block at the top of the file:
+
+```markdown
+---
+needs: chrome
+---
+```
+
+When that member starts, `cadrei up` adds a line: `It works in Chrome: you run /chrome in its window before it needs the browser. Your orchestrator can't do that for you.` Your orchestrator passes it on to you. It can't type into a member's window, so this one is yours: open the member's window and run `/chrome` there. `cadrei doctor` also checks that the extension is installed (see The health check).
+
+Write it on one line. `needs: chrome`, `needs: "chrome"` and `needs: [chrome]` all work, and so does `Needs:`. A list on the lines under the key (`- chrome`) isn't read: `cadrei doctor` tells you when a member's needs line couldn't be read, or names a word it doesn't know. `chrome` is the only need a member's file can name today.
+
 ### Working folders
 
 - A member started for a project (`cadrei up dev my-app`) works in that project's folder.
@@ -475,8 +489,8 @@ Cadrei keeps that memory in your crew, in `.memory/`, so your crew's private bac
 
 - **Moving in.** The first time `cadrei` opens your orchestrator with 0.2.2, it moves the notes from Claude Code's own folder for the crew into `.memory/`, checks each copy, and leaves a one-line pointer behind for a Claude Code chat that isn't cadrei's. When both places have notes (a second machine, say), nothing is lost: a note with the same name but other text is kept beside the crew's as `<name>.from-<machine>.md`, and the index gets both lines.
 - **One notice first.** That open prints `✓ Your orchestrator's memory now lives in your crew (.memory/), so your backup keeps it`, and your orchestrator says so in its greeting, with how to say no. Nothing of it is committed until the next session, so you have this one to decide.
-- **Saved with your crew.** After that, cadrei commits the memory as `Update the orchestrator's memory` when it opens your orchestrator and when a chat starts (never while git is busy), and your orchestrator pushes it with your crew's other changes.
-- **Two machines.** After each greeting, your orchestrator runs `cadrei pull` to bring in what your other machines pushed (not in the notice session, while its own notes aren't committed yet). Both machines' index lines are kept. A note is never merged into a mix of two: when both machines changed it, both versions are kept whole, this machine's as `<name>.from-<machine>.md`, and your orchestrator tells you so you can pick. When one machine deleted a note the other changed, the changed one stays. A clash in any other file stops the pull, changes nothing, and is named. It commits your orchestrator's memory before it pulls, so a note never sits in git's stash. If you'd changed another file without committing and it clashes with what came in, it says so instead of "Pulled", and git keeps your change in its stash. It never force-pushes. A note saved on one machine reaches the other at its next chat after the push, not live. Upgrade cadrei on both: an older one keeps saving in Claude Code's folder.
+- **Saved with your crew.** After that, cadrei commits the memory as `Update the orchestrator's memory` when it opens your orchestrator, when a chat starts and when one ends (never while git is busy). When a chat ends, cadrei also pushes your crew to its backup, if it has one, so your other machine gets today's notes without you asking. That push happens in the background after you close the chat, and says nothing. It's a plain push of your crew's branch, so it carries any other commits your crew has that weren't pushed yet, and it goes through the same check for passwords and keys as every push. It never forces, pulls or merges: if your backup has commits this machine doesn't, or the check stops it, nothing is pushed, and your orchestrator's next chat sees "commits not pushed" and deals with it as before. A chat that's killed runs nothing at its end, and the next chat's start commits what it left. Your orchestrator still pushes your crew's other changes when you ask.
+- **Two machines.** After each greeting, your orchestrator runs `cadrei pull` to bring in what your other machines pushed (not in the notice session, while its own notes aren't committed yet). Both machines' index lines are kept. A note is never merged into a mix of two: when both machines changed it, both versions are kept whole, this machine's as `<name>.from-<machine>.md`, and your orchestrator tells you so you can pick. When one machine deleted a note the other changed, the changed one stays. A clash in any other file stops the pull, changes nothing, and is named. It commits your orchestrator's memory before it pulls, so a note never sits in git's stash. If you'd changed another file without committing and it clashes with what came in, it says so instead of "Pulled", and git keeps your change in its stash. It never force-pushes. A note saved on one machine reaches the other at its next chat after the push (the one at the end of the chat that saved it, when that went through), not live. Upgrade cadrei on both: an older one keeps saving in Claude Code's folder.
 - **What's in it, and what isn't.** It holds the notes your orchestrator saved, which can include personal things you've told it. Chats, your members' memory and Claude Code's settings never go in.
 - **Members can't write there.** Its notes load into every chat of your orchestrator, so a member writing one would be putting words in its mouth. Members' settings deny editing `.memory/`, and their command check refuses shell commands that write into a `.memory` folder ([SECURITY.md](../SECURITY.md) says what it can't catch). A member of a team with no project works inside your crew, so Claude Code would put its own memory where your orchestrator's comes from: cadrei gives each such member a memory folder of its own, in Claude Code's folder. Notes such a member saved before 0.2.2 can't be told apart from your orchestrator's, so they move in with them once; your orchestrator loaded them before too.
 
@@ -598,6 +612,7 @@ Cadrei reads configuration only from `~/.cadrei` or `CADREI_HOME`, never from th
 | `MODEL`, `EFFORT` | none (Claude Code's own) | the members' model and effort, unless a member's file sets its own (see Models and effort) |
 | `ORCHESTRATOR_MODEL`, `ORCHESTRATOR_EFFORT` | none (Claude Code's own) | your orchestrator's model and effort; `MODEL` and `EFFORT` don't apply to it |
 | `MEMORY` | `crew` | where your orchestrator keeps its memory: `crew` (in `.memory/`, so your backup carries it) or `machine` (in Claude Code's own folder on this machine only). Say "keep my memory on this machine" to your orchestrator to switch. |
+| `NEEDS` | none | what your crew needs on a machine, for `cadrei doctor` to check: `plugin:<name>`, `python:<module>`, `command:<name>` and `tailscale`, split with commas and no spaces, such as `NEEDS=command:jq,tailscale` (a list with spaces goes in quotes; see The health check) |
 | `FORMAT` | none (format 1) | set by cadrei, not by you: a later cadrei that changes how a crew is laid out writes its number here, and an older one then only reads the crew (see Upgrading). Read only from the crew's own `cadrei.conf`, never from `.claude/local/` |
 
 **Settings for this machine only.** A crew's `.claude/local/cadrei.conf`, which git leaves out, wins over `cadrei.conf` on this machine. Today it's used for `ORCHESTRATOR`, through `cadrei tmux on|off --here`, and it may set the model and effort keys and `MEMORY` for this machine too. `MEMORY=machine` there keeps this machine's orchestrator out of the crew's `.memory/` and leaves that folder as it is for your other machines: nothing moves out of it, and nothing is committed. The orchestrator here keeps its own memory in Claude Code's folder, starting from a copy of the crew's notes that the next `cadrei` makes, once, and says so. A note already there with other text keeps its name, and the crew's comes in beside it as `<name>.from-crew.md`. A `MEMORY=crew` there can't undo a crew's `MEMORY=machine`. Crews from 0.2.0 have no `ORCHESTRATOR`, so they keep opening in the terminal until you ask. An old `ORCHESTRATOR_TMUX=1` still counts as `tmux`.
@@ -613,6 +628,39 @@ A switch such as `CADREI_OFF` is on when it's set to anything but an empty value
 ## The health check
 
 Every `cadrei` checks the setup and stays silent unless something is wrong. Quick checks run every time; full checks run on the first run, after an upgrade, when a quick check fails, and on `cadrei --check`. They cover Claude Code (installed, logged in, and new enough: below 2.1.295, a guard that hangs or times out lets the command go on to Claude Code's own permission check, so cadrei warns you to update, here and each time it opens your orchestrator), tmux and git (and your git name and email), cadrei's instructions link and the every-chat hook pointing at this program, the `cadrei` first on your `PATH` being this one, files at the top of a crew that Claude Code loads into your orchestrator (`.claude/settings.json`, `.claude/settings.local.json`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`), each crew's pre-push hook, and cadrei's instructions (put back when something changed them). Missing projects show in `cadrei ls` and your orchestrator's greeting instead. Leftovers from 0.1.x (the old hook, a skill link and a `cadre` link in `~/.local/bin`, both into the old clone) are recognized. Each finding says what's wrong (`!`) and how to fix it, a fixable one asks right away, and nothing outside cadrei's own files is changed without your yes. `cadrei --check` ends with `✓ Everything looks good. (cadrei 0.2.2)` when it is.
+
+### `cadrei doctor`: what's missing on this machine
+
+`cadrei doctor` lists what's missing on this machine for cadrei and for your crew, each with the command that fixes it. It only looks: it writes no file, fixes nothing and asks nothing. Run it on a new machine, or when a member says a tool isn't there. Your orchestrator can run it without asking you.
+
+```
+Cadrei and Claude Code
+  ✓ Nothing to fix
+What work needs (NEEDS in cadrei.conf)
+  ✓ The Claude Code plugin impeccable is installed
+  ! The Python module openpyxl isn't installed.
+    Install it, for example with python3 -m pip install openpyxl (the package's name can differ from the module's).
+  ✓ jq is on your PATH
+  ! Tailscale is installed but not connected.
+    Connect it with tailscale up
+Chrome
+  ✓ Claude Code's Chrome extension is installed (dev/trainer needs it). You run /chrome in its window.
+Prompts
+  ✓ 14 prompts so far: 14 answered by code, 0 in a member's window, 0 cancelled
+
+! 2 things to look at. Nothing was changed.
+```
+
+It has up to four parts:
+
+- **Cadrei and Claude Code.** The full health check's findings, without its fixes: where `cadrei --check` would put something back, `doctor` only says so.
+- **What your crew needs.** Say what your crew needs in its `cadrei.conf`, and every machine can check itself: `NEEDS=plugin:impeccable,python:openpyxl,command:jq,tailscale`. Split the words with commas and no spaces. Like every value in `cadrei.conf`, one without quotes can't hold a space or a `#`, so `NEEDS=command:jq, tailscale` isn't read. Put a list with spaces in quotes (`NEEDS='command:jq, tailscale'`), and a note on a line of its own. If `doctor` can't read your `NEEDS` line (that one, or `needs=`, `NEEDS =` or `export NEEDS=`) it says so and exits `1`: it never takes it for "nothing needed". `plugin:<name>` is a Claude Code plugin (looked up in Claude Code's own list of installed plugins). `python:<module>` is a Python module `python3` can find (a top-level name such as `openpyxl`; it's looked up, never imported). `command:<name>` is a program on your PATH. `tailscale` means Tailscale is installed and connected (it runs `tailscale status` and shows none of what that prints). A word it doesn't know gets a line saying so, and the rest are still checked. With no `NEEDS`, this part isn't printed.
+- **Chrome.** Only when a member's file says `needs: chrome` (see A member that uses Chrome). It looks for the extension's folder in Chrome's and Edge's own profile folders. Finding it says it's installed, not that it's signed in or connected. Not finding it isn't a firm no: Chrome Beta or Canary, Chromium, a snap or flatpak Chrome, and a profile folder of your own aren't looked at, so the line says "wasn't found in the usual places" and still counts as something to look at.
+- **Prompts.** How every prompt your members raised ended: answered by its code through your orchestrator, answered in the member's own window, or cancelled. "In a member's window" is the one to watch: that prompt didn't go through your orchestrator. It's history, so it's pointed out but never counts as something to fix.
+
+**Exit codes**, for scripts: `0` means every check ran and found nothing to fix. `1` means something needs a look: a finding, a missing need, or a check that couldn't run (it says which, and the other checks still run). `2` means `doctor` itself didn't run and checked nothing: something was typed after its name, or a member ran it (members can't).
+
+**What it runs and reaches.** It reads files, looks on your PATH, and runs `git`, `tmux`, `claude --version` and `claude auth status`, plus `python3` and `tailscale status` when `NEEDS` names them. Those two get 10 seconds each at most; `git`, `tmux` and `claude` keep the limits they have in `cadrei --check`. A `tailscale status` that fails without saying Tailscale is stopped or logged out reads as "couldn't check", not as "not connected". `claude auth status` may reach the network, as it does in `cadrei --check`. `tailscale status` asks the Tailscale service on this machine. Nothing else does. It prints names and paths from your crew, and never what those programs print, a token or a password.
 
 ## Upgrading
 

@@ -50,6 +50,9 @@ type env struct {
 	shown bool
 	// checking is cadrei --check: the full findings, the identity one too.
 	checking bool
+	// looking is cadrei doctor: the findings only read, so nothing is
+	// recorded or put back on the way.
+	looking bool
 	// noAsk keeps a command from asking which crew, even in a terminal:
 	// output for programs (ls --json) never waits on a question.
 	noAsk bool

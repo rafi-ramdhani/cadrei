@@ -102,6 +102,25 @@ func (Fake) Hooks() runtime.HookOps               { return hooks{} }
 func (Fake) Sessions() runtime.SessionOps         { return sessions{} }
 func (Fake) Memory() runtime.MemoryOps            { return memoryOps{} }
 
+func (Fake) Needs() runtime.NeedOps { return needOps{} }
+
+type needOps struct{}
+
+// The fake runtime has every plugin named in CADREI_FAKE_PLUGINS (split
+// at commas), and its browser extension when CADREI_FAKE_BROWSER is set.
+func (needOps) Plugin(name string) (bool, string, error) {
+	for _, p := range strings.Split(os.Getenv("CADREI_FAKE_PLUGINS"), ",") {
+		if p == name {
+			return true, "", nil
+		}
+	}
+	return false, "fake plugin install " + name, nil
+}
+
+func (needOps) Browser() (bool, string, error) {
+	return os.Getenv("CADREI_FAKE_BROWSER") != "", "Install the fake browser extension.", nil
+}
+
 type memoryOps struct{}
 
 // Folders is one folder under the fake runtime's home.

@@ -968,6 +968,91 @@ check "and is refused the second time" bash -c "cadrei restore '$A' 2>&1 | flat 
 git -C "$C" reset -q --hard HEAD~1
 git -C "$C" remote remove origin
 
+echo "doctor and needs: chrome (0.2.3)"
+cd "$C"
+cp "$C/cadrei.conf" "$T/conf.saved"
+cp "$C/members/dev/engineer.md" "$T/engineer.saved"
+out=$(cadrei doctor 2>&1) || true
+check "doctor names its parts" bash -c "grep -q '^Cadrei and Claude Code\$' <<<\"\$1\" && grep -q '^Prompts\$' <<<\"\$1\"" _ "$out"
+check "with no needs, it prints nothing for them" bash -c "! grep -q 'needs (NEEDS' <<<\"\$1\" && ! grep -q '^Chrome\$' <<<\"\$1\"" _ "$out"
+# A stand-in tailscale that is connected, and prints what must not show.
+printf '#!/bin/sh\necho smoke-machine-name\nexit 0\n' > "$T/bin/tailscale" && chmod +x "$T/bin/tailscale"
+printf 'NEEDS=command:git,command:nosuchtool-smoke,python:json,python:nosuchmodule_smoke,plugin:nosuchplugin-smoke,tailscale,sql:thing\n' >> "$C/cadrei.conf"
+doctor_code=0
+out=$(cadrei doctor 2>&1) || doctor_code=$?
+out=$(flat <<<"$out")
+check "a missing need makes it exit 1" test "$doctor_code" = 1
+check "it finds a command and a Python module that are there" bash -c "grep -q 'git is on your PATH' <<<\"\$1\" && grep -q 'The Python module json is installed' <<<\"\$1\"" _ "$out"
+check "a missing command comes with how to install it" grep -q "nosuchtool-smoke isn't on your PATH. Install " <<<"$out"
+check "a missing Python module comes with its command" grep -q "The Python module nosuchmodule_smoke isn't installed. Install it, for example with python3 -m pip install nosuchmodule_smoke" <<<"$out"
+check "a missing plugin comes with its command" grep -q "The Claude Code plugin nosuchplugin-smoke isn't installed. Install it with claude plugin install nosuchplugin-smoke" <<<"$out"
+check "tailscale is asked, and what it prints isn't shown" bash -c "grep -q 'Tailscale is connected' <<<\"\$1\" && ! grep -q smoke-machine-name <<<\"\$1\"" _ "$out"
+check "a need it can't check says so, and the rest still runs" grep -q "Cadrei doesn't know how to check sql:thing." <<<"$out"
+check "it says nothing was changed" grep -q "Nothing was changed." <<<"$out"
+check "it left the crew as it was" bash -c "test -z \"\$(git -C '$C' status --porcelain -- . ':!cadrei.conf')\""
+rm "$T/bin/tailscale"
+cp "$T/conf.saved" "$C/cadrei.conf"
+# needs: chrome in a member's file.
+{ printf -- '---\nneeds: chrome\n---\n'; cat "$T/engineer.saved"; } > "$C/members/dev/engineer.md"
+out=$(cadrei doctor 2>&1) || true
+check "doctor checks the Chrome extension for a member that needs it" grep -q "Chrome extension.*dev/engineer needs it" <<<"$(flat <<<"$out")"
+out=$(cadrei up dev/engineer app 2>&1)
+check "up says the user runs /chrome in that member's window" grep -q "It works in Chrome: you run /chrome in its window" <<<"$(flat <<<"$out")"
+printf 'NEEDS=command:git, tailscale\n' >> "$C/cadrei.conf"
+doctor_code=0
+out=$(cadrei doctor 2>&1) || doctor_code=$?
+check "a NEEDS line it can't read is said, and makes it exit 1" bash -c "test '$doctor_code' = 1 && grep -q \"Couldn't read NEEDS in cadrei.conf\" <<<\"\$1\" && ! grep -q 'Everything looks good' <<<\"\$1\"" _ "$(flat <<<"$out")"
+cp "$T/conf.saved" "$C/cadrei.conf"
+cadrei stop --all --yes >/dev/null
+cp "$T/engineer.saved" "$C/members/dev/engineer.md"
+doctor_code=0
+CADREI_MEMBER=demo-dev-app-engineer cadrei doctor >/dev/null 2>&1 || doctor_code=$?
+check "a member can't run the doctor (exit 2)" test "$doctor_code" = 2
+doctor_code=0
+cadrei doctor --fix >/dev/null 2>&1 || doctor_code=$?
+check "and it takes nothing after its name (exit 2)" test "$doctor_code" = 2
+cd "$T"
+
+echo "the memory at a session's end (0.2.3)"
+# The crew keeps its orchestrator's memory, the user was told (the first
+# open), and it's committed (the second). The backup is a bare repo here.
+mem_base=$(git -C "$C" rev-parse HEAD)
+mkdir -p "$C/.memory" && printf 'The user is a developer.\n' > "$C/.memory/user_role.md"
+cadrei </dev/null >/dev/null && cadrei </dev/null >/dev/null
+git init -q --bare "$T/mem.git"
+git -C "$C" remote add origin "$T/mem.git"
+git -C "$C" push -q -u origin main
+check "the orchestrator's settings run the end hook" grep -q 'hook end 2>/dev/null; exit 0' "$C/.claude/build/orchestrator-settings.json"
+# session_end runs the hook as Claude Code does, in the crew's folder.
+session_end() { (cd "$C" && printf '%s\n' '{"hook_event_name":"SessionEnd","reason":"other"}' | CADREI_HOME="$C" CADREI_ORCHESTRATOR=1 "$@" cadrei hook end 2>&1); }
+# committed <note>: the hook's worker is on its own, so wait for its commit.
+committed() { for _ in $(seq 100); do grep -qx ".memory/$1" <<<"$(git -C "$C" show --name-only --format= HEAD)" && return 0; sleep 0.1; done; return 1; }
+backed_up() { for _ in $(seq 100); do [ "$(git -C "$T/mem.git" rev-parse main)" = "$(git -C "$C" rev-parse main)" ] && return 0; sleep 0.1; done; return 1; }
+printf 'A note from the end of the day.\n' > "$C/.memory/late.md"
+out=$(session_end env)
+check "the end hook says nothing" test -z "$out"
+check "its worker commits the memory, alone" committed late.md
+check "as the memory's commit" bash -c "git -C '$C' log -1 --format=%s | grep -qx \"Update the orchestrator's memory\""
+check "and pushes the crew to its backup, through the pre-push check" backed_up
+printf 'A member wrote this.\n' > "$C/.memory/member.md"
+out=$(session_end env CADREI_MEMBER=demo-dev-app-engineer)
+check "in a member the hook does nothing" bash -c "sleep 1; test -z '$out' && ! git -C '$C' show --name-only --format= HEAD | grep -q member.md"
+rm "$C/.memory/member.md"
+# A push the pre-push check holds back: nothing reaches the backup, and
+# nothing is said. The commit stays for the next start to name.
+mkdir -p "$C/teams/ops"
+printf 'ANTHROPIC_API_KEY=%s\n' "$(fake_key)" > "$C/teams/ops/.env"
+git -C "$C" add -f teams && git -C "$C" commit -qm "ops notes"
+mem_backup=$(git -C "$T/mem.git" rev-parse main)
+printf 'Held back.\n' > "$C/.memory/held.md"
+out=$(session_end env)
+check "a held push: the note is still committed" committed held.md
+check "and nothing is pushed or said" bash -c "sleep 2; test -z '$out' && test \"\$(git -C '$T/mem.git' rev-parse main)\" = '$mem_backup'"
+check "the next snapshot names what isn't pushed" bash -c "CADREI_HOME='$C' CADREI_ORCHESTRATOR=1 cadrei hook snapshot </dev/null | grep -q '2 commits not pushed'"
+git -C "$C" reset -q --hard "$mem_base"
+git -C "$C" remote remove origin
+rm -rf "$C/.memory" "$C/teams/ops"
+
 echo "uninstall"
 cd "$T"
 check "members cannot uninstall" bash -c "CADREI_MEMBER=x cadrei uninstall --yes 2>&1 | flat | grep -q 'team members can.t'"

@@ -118,18 +118,7 @@ func (c Claude) Health(full bool, cadreiDirs []string) []runtime.Problem {
 	// The full check asks Claude Code as the first run's screen does: the
 	// one Probe, so both say the same.
 	if full {
-		p := c.Probe(context.Background())
-		switch {
-		case !p.Runs:
-			out = append(out, runtime.Problem{What: p.Says(c.Title()), Fatal: true, Fix: "Reinstall it with " + help.Reinstall})
-		case p.Login == runtime.LoggedOut:
-			out = append(out, runtime.Problem{What: p.Says(c.Title()), Fix: "Log in with " + help.Login + "."})
-		case p.Login != runtime.LoggedIn:
-			out = append(out, runtime.Problem{What: p.Says(c.Title())})
-		}
-		if p.Notice != nil {
-			out = append(out, *p.Notice)
-		}
+		out = append(out, c.Probe(context.Background()).Problems(c.Title(), help)...)
 	}
 	// Member settings with no record here and no commit (a crew without
 	// a git identity, after ~/.cadrei/config was deleted): taken as they
@@ -435,8 +424,10 @@ func orchestratorHooks(binary string) *jsonx.Value {
 	// isn't a failure: the command ends with 0 at once.
 	guard := jsonx.NewObject("type", jsonx.String("command"), "command", jsonx.String(OrchestratorGuardHook(binary)), "timeout", jsonx.Literal("10"), "onFailure", jsonx.String("block"))
 	pre := &jsonx.Value{Kind: jsonx.Array, Items: []*jsonx.Value{jsonx.NewObject("matcher", jsonx.String("Bash"), "hooks", &jsonx.Value{Kind: jsonx.Array, Items: []*jsonx.Value{guard}})}}
+	// SessionEnd: the memory is committed and pushed as the session ends.
+	// The hook only starts that and returns, so the timeout is short.
 	return jsonx.NewObject("SessionStart", entry("snapshot", "10", ""), "UserPromptSubmit", entry("team-status", "5", ""),
-		"PreToolUse", pre, "PostToolUse", entry("notify", "5", "SendMessage"))
+		"PreToolUse", pre, "PostToolUse", entry("notify", "5", "SendMessage"), "SessionEnd", entry("end", "5", ""))
 }
 
 // Memory is where Claude Code keeps auto memory.

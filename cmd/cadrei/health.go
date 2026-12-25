@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -60,7 +62,14 @@ func (e *env) findings(rt runtime.Runtime, full bool) []finding {
 			dirs = append(dirs, c.Path)
 		}
 	}
-	for _, p := range rt.Health(full, dirs) {
+	// The runtime's full check records the member settings it meets for
+	// the first time. The doctor only looks: it gets the fast check, and
+	// asks the runtime how it runs itself.
+	problems := rt.Health(full && !e.looking, dirs)
+	if full && e.looking && !slices.ContainsFunc(problems, func(p runtime.Problem) bool { return p.Fatal }) {
+		problems = append(problems, rt.Probe(context.Background()).Problems(rt.Title(), rt.Help())...)
+	}
+	for _, p := range problems {
 		out = append(out, finding{Problem: p})
 	}
 	// The same checks as the first run's screen (tools.go); tmux's version
@@ -104,6 +113,24 @@ func (e *env) guardFindings() []finding {
 	list, _ := cadreis.List()
 	placed := e.hookPlaced(framework.Binary())
 	for _, c := range list {
+		if e.looking {
+			// The doctor puts nothing back: it says what the next open would.
+			switch {
+			case backup.Foreign(c.Path):
+				out = append(out, finding{Problem: runtime.Problem{
+					What: c.Name + " has its own git pre-push hook, so cadrei's check for passwords and keys before a backup doesn't run.",
+					Fix:  "Add this line to " + unbroken(display(c.Path)+"/.git/hooks/pre-push") + ": " + cmd(display(framework.Binary())+` hook pre-push "$@" || exit 1`)}})
+			case !backup.Installed(c.Path) && placed != nil:
+				out = append(out, finding{Problem: runtime.Problem{
+					What: c.Name + " has no check for passwords and keys before a backup.",
+					Fix:  "Install cadrei with Homebrew or install.sh to add it."}})
+			case !backup.Installed(c.Path):
+				out = append(out, finding{Problem: runtime.Problem{
+					What: c.Name + " has no check for passwords and keys before a backup.",
+					Fix:  "Run " + cmd("cadrei --check") + " to add it."}})
+			}
+			continue
+		}
 		if placed != nil {
 			if !backup.Installed(c.Path) {
 				out = append(out, finding{Problem: runtime.Problem{
