@@ -59,6 +59,13 @@ type writeRule interface {
 
 // guardLine checks a command line, or a shell's code inside one, for rule.
 func guardLine(rule guardRule, text string, depth int) bool {
+	return guardFed(rule, text, depth, false, false)
+}
+
+// guardFed is guardLine for code that reads a pipe from outside it (the
+// body of a >(...)): fed and said are what that pipe carries, as
+// guardCommand takes them.
+func guardFed(rule guardRule, text string, depth int, fed, said bool) bool {
 	if depth > 16 {
 		return true
 	}
@@ -72,20 +79,63 @@ func guardLine(rule guardRule, text string, depth int) bool {
 		}
 	}
 	whole := &lineText{rule: rule, text: text, depth: depth, shell: &line}
+	// tee >(sh): the body reads what the line sends it, which the guard
+	// can't follow there, so it's fed by whatever the line names.
+	for _, s := range line.readers {
+		if guardFed(rule, s, depth+1, whole.mentions(), whole.calls()) {
+			return true
+		}
+	}
+	// A pipe to or from a group ((...) | sh, { ...; } | sh, fi | sh,
+	// ... | (sh)) or a function: the guard reads commands one pipeline at
+	// a time and can't tell what such a pipe carries, so every command on
+	// the line counts as fed by whatever the line names.
+	if line.grouped || line.defines {
+		fed, said = fed || whole.mentions(), said || whole.calls()
+	}
 	for _, pipe := range line.pipes {
-		fed := false
+		// fed: what pipes in has a word of what rule looks for, which is
+		// enough for a shell. said: text the line itself wrote (echo's or
+		// printf's words, a heredoc) names it as code would, the program
+		// and then its command, which is what counts for an interpreter:
+		// one word alone ("answer" in JSON) is no command.
+		fed, said := fed, said
 		for _, c := range pipe {
-			if guardCommand(rule, c, fed, whole, depth) {
+			if guardCommand(rule, c, fed, said, whole, depth) {
 				return true
 			}
 			fed = feeds(rule, c, fed)
+			for _, in := range c.input {
+				said = said || rule.calls(in)
+			}
+			var words []string
 			for _, w := range c.words {
 				fed = fed || rule.mentions(w.text)
+				// A word with an expansion could hold anything the line
+				// names (l='...'; echo "$l" | sh).
+				fed = fed || w.expands && whole.calls()
+				words = append(words, w.text)
 			}
+			said = said || len(words) > 0 && says[wordName(c.words[0])] && rule.calls(strings.Join(words, " "))
 		}
 	}
 	return false
 }
+
+// groupOpens and groupCloses are the words that start and end a group of
+// commands.
+var (
+	groupOpens  = setOf("{", "if", "while", "until", "for", "case", "select")
+	groupCloses = setOf("}", "fi", "done", "esac")
+)
+
+// says are the programs that write their own words out.
+var says = setOf("echo", "printf")
+
+// runsInput are the programs that can run what they read: the
+// interpreters the guard reads code for, and the other languages.
+var runsInput = setOf("ruby", "node", "php", "lua", "osascript", "tclsh", "rscript", "deno", "bun",
+	"at", "batch", "pwsh", "powershell", "make", "gmake", "sqlite3", "julia", "expect", "swift")
 
 // lineText is a whole line, read as words at most once, however many of
 // its commands ask. depth is how far inside the command line it is: 0 for
@@ -98,6 +148,7 @@ type lineText struct {
 	shell                   *shLine
 	mention, unseenly       bool
 	readMention, readUnseen bool
+	call, readCall          bool
 }
 
 func (l *lineText) mentions() bool {
@@ -105,6 +156,15 @@ func (l *lineText) mentions() bool {
 		l.mention, l.readMention = l.rule.mentions(l.text), true
 	}
 	return l.mention
+}
+
+// calls reports whether the line names, anywhere, what the rule looks
+// for in code: the program and then its command, not one word alone.
+func (l *lineText) calls() bool {
+	if !l.readCall {
+		l.call, l.readCall = l.rule.calls(l.text), true
+	}
+	return l.call
 }
 
 // unseen reads a line that hands a shell a script file the guard can't
@@ -155,7 +215,7 @@ func (l *lineText) settled() bool {
 
 // guardCommand checks one command of a pipeline for rule: fed is whether
 // what pipes into it mentions it, line the whole line it's on.
-func guardCommand(rule guardRule, c *shCommand, fed bool, line *lineText, depth int) bool {
+func guardCommand(rule guardRule, c *shCommand, fed, said bool, line *lineText, depth int) bool {
 	// Where its output goes, whatever the program.
 	w, writing := rule.(writeRule)
 	if writing && w.outputs(c.outputs, line) {
@@ -180,7 +240,7 @@ func guardCommand(rule guardRule, c *shCommand, fed bool, line *lineText, depth 
 				// env's split string is the command it runs, with the
 				// words after it: a shell's code, as eval's is.
 				if code, ok := splitString(name, words[p:]); ok {
-					return guardLine(rule, code, depth+1)
+					return codeRuns(rule, code, line, depth)
 				}
 				// An option's value (env -u TMUX) is never the program.
 				if takesValue(name, words[p].bare) {
@@ -245,6 +305,12 @@ func guardCommand(rule guardRule, c *shCommand, fed bool, line *lineText, depth 
 			return true
 		}
 	}
+	// An interpreter that is fed text the line itself wrote could run it
+	// (echo '...' | perl -e 'system(<STDIN>)', echo '...' | python3),
+	// unless its code is one of the plain shapes, which run nothing.
+	if _, reads := interpreterOf(name); said && !writing && (reads || runsInput[name]) && code < 0 && !stdinCode {
+		return true
+	}
 	// A shell that another program runs (find -exec, xargs, flock, ssh):
 	// its -c code is a shell's.
 	for k := p + 1; k < len(words); k++ {
@@ -263,19 +329,32 @@ func guardCommand(rule guardRule, c *shCommand, fed bool, line *lineText, depth 
 		for _, w := range words[p:] {
 			code = append(code, w.text)
 		}
-		return guardLine(rule, strings.Join(code, " "), depth+1)
-	case name == "eval":
+		return codeRuns(rule, strings.Join(code, " "), line, depth)
+	case name == "eval" || name == "trap":
+		// eval runs its words, and what it reads when a pipe feeds the
+		// group it's in (... | while read l; do eval "$l"; done). trap
+		// keeps its first word to run later.
 		var code []string
 		for _, w := range words[p+1:] {
 			code = append(code, w.text)
 		}
-		return guardLine(rule, strings.Join(code, " "), depth+1)
+		return name == "eval" && fed || codeRuns(rule, strings.Join(code, " "), line, depth)
 	case name == "source" || name == ".":
-		return inputRuns(rule, c, depth) || len(words) > p+1 && (fed || unseenScript(rule, c, line))
+		return inputRuns(rule, c, line, depth) || len(words) > p+1 && (fed || unseenScript(rule, c, line))
 	case shells[name] || unknown:
-		return inputRuns(rule, c, depth) || shellRuns(rule, c, words[p+1:], fed, line, depth)
+		return inputRuns(rule, c, line, depth) || shellRuns(rule, c, words[p+1:], fed, line, depth)
 	}
 	return false
+}
+
+// codeRuns reads code a shell will run (eval's words, -c code, a
+// heredoc, env's split string, trap's command) as a line of its own.
+// Code that holds an expansion is more than the guard can read there: a
+// variable the line set could be the whole command (l='...'; eval "$l").
+// Then the line around it is read for that code: if it names the program
+// and then its command anywhere, the code counts.
+func codeRuns(rule guardRule, code string, line *lineText, depth int) bool {
+	return guardLine(rule, code, depth+1) || strings.ContainsAny(code, "$`") && line.calls()
 }
 
 // shellRuns checks what a shell runs: its -c code, a script file (which
@@ -297,7 +376,7 @@ func shellRuns(rule guardRule, c *shCommand, args []shWord, fed bool, line *line
 			continue
 		}
 		if code {
-			return guardLine(rule, a.text, depth+1)
+			return codeRuns(rule, a.text, line, depth)
 		}
 		return unseenScript(rule, c, line)
 	}
@@ -308,9 +387,9 @@ func shellRuns(rule guardRule, c *shCommand, args []shWord, fed bool, line *line
 // shell reads them. Beside a script (bash /dev/stdin, bash -s, source
 // /dev/stdin) they can be its code too, so they're read the same way
 // whatever the shell's arguments.
-func inputRuns(rule guardRule, c *shCommand, depth int) bool {
+func inputRuns(rule guardRule, c *shCommand, line *lineText, depth int) bool {
 	for _, in := range c.input {
-		if guardLine(rule, in, depth+1) {
+		if codeRuns(rule, in, line, depth) {
 			return true
 		}
 	}
@@ -777,6 +856,12 @@ type (
 		// defines: it makes a function (name() or the function keyword),
 		// which can stand in for any program after it.
 		defines bool
+		// grouped: a pipe on it goes to or comes from a group of
+		// commands, which the guard reads apart from the pipe.
+		grouped bool
+		// readers are the bodies of the >(...) on it, which read what
+		// the line sends them.
+		readers []string
 	}
 )
 
@@ -798,6 +883,7 @@ func parseShell(s string) (shLine, bool) {
 		text, bare  []byte
 		in, q, x, g bool   // in a word, quoted, expands, a pattern
 		l, dq       bool   // a loose expansion in the word; inside double quotes now
+		eq          bool   // the word starts with a bare =
 		tail        int    // where the word's last expansion ends
 		target      string // what the next word is for: a redirection's operator, or "" for an argument
 		docs        []doc
@@ -823,10 +909,18 @@ func parseShell(s string) (shLine, bool) {
 		if !in {
 			return
 		}
+		// zsh reads =name as the full path of the program name: as a
+		// program's name, the word is name.
+		if eq && len(bare) > 1 && plainName.MatchString(string(bare[1:2])) {
+			bare = bare[1:]
+		}
+		eq = false
 		w := shWord{text: string(text), bare: string(bare), quoted: q, expands: x, pattern: g, loose: l, tail: tail}
 		switch target {
 		case "":
 			line.defines = line.defines || len(cmd.words) == 0 && w.text == "function" && !q
+			// A group that reads a pipe: ... | { cat; sh; }, ... | if.
+			line.grouped = line.grouped || len(cmd.words) == 0 && len(pipe) > 0 && !q && groupOpens[w.text]
 			cmd.words = append(cmd.words, w)
 		case "<<<":
 			cmd.input = append(cmd.input, w.text)
@@ -970,7 +1064,11 @@ func parseShell(s string) (shLine, bool) {
 				bad = true
 				return len(s)
 			}
-			sub(body)
+			if rest[0] == '>' {
+				line.readers = append(line.readers, body)
+			} else {
+				sub(body)
+			}
 			addx(s[i : end+1])
 			return end
 		}
@@ -1014,6 +1112,10 @@ func parseShell(s string) (shLine, bool) {
 		case c == '&' && i+1 < len(s) && s[i+1] == '>':
 			i = redirect(i + 1)
 		case c == '|' && (i+1 >= len(s) || s[i+1] != '|'):
+			// A pipe from a group: after a ) (no command of its own
+			// before the |), or after }, fi, done or esac.
+			endWord()
+			line.grouped = line.grouped || len(cmd.words) == 0 || groupCloses[cmd.words[0].text]
 			endCmd()
 			if i+1 < len(s) && s[i+1] == '&' {
 				i++
@@ -1028,6 +1130,8 @@ func parseShell(s string) (shLine, bool) {
 					g = true
 				}
 			}
+			// A ( right after a |: a group that reads the pipe.
+			line.grouped = line.grouped || c == '(' && !in && len(cmd.words) == 0 && len(pipe) > 0
 			endPipe()
 		case c == '<' || c == '>':
 			i = redirect(i)
@@ -1072,6 +1176,7 @@ func parseShell(s string) (shLine, bool) {
 			i = readBacktick(i)
 		default:
 			g = g || strings.IndexByte("{*?[", c) >= 0
+			eq = eq || c == '=' && !in
 			addc(c)
 		}
 	}

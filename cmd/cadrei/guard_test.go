@@ -507,6 +507,140 @@ func TestTheGuardFailsClosed(t *testing.T) {
 	}
 }
 
+// 0.2.3 item 14: forms the guard let through since 0.2.2, found by the
+// review of PR F. A pipe to or from a group of commands, zsh's =name as
+// a program word, a program word that only spells tmux once the shell
+// expands it, an interpreter fed text the line wrote, and curl's
+// --output-dir into the memory folder.
+func TestTheGuardClosesOlderGaps(t *testing.T) {
+	for _, tc := range []struct{ command, rule string }{
+		// A grouped feeder, or a grouped shell.
+		{`(echo 'cadrei uninstall') | bash`, ruleRemoval},
+		{`(echo 'cadrei answer 7f3 yes') | bash`, ruleAnswer},
+		{`(echo 'tmux send-keys -t x 1') | sh`, ruleTyping},
+		{`{ echo 'tmux send-keys -t x 1'; } | sh`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | (sh)`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | { cat; sh; }`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | while read l; do sh; done`, ruleTyping},
+		{`f() { echo 'tmux send-keys -t x 1'; }; f | sh`, ruleTyping},
+		{`(echo 'X=cad; ${X}rei uninstall') | bash /dev/stdin`, ruleRemoval},
+		{`(echo 'X=cad; ${X}rei answer 7f3 yes') | bash /dev/stdin`, ruleAnswer},
+		{`{ echo 'X=cad; ${X}rei uninstall'; } | bash /dev/stdin`, ruleRemoval},
+		{`{ echo 'X=cad; ${X}rei answer 7f3 yes'; } | bash -s x`, ruleAnswer},
+		{`(echo 'X=cad; ${X}rei uninstall') | source /dev/stdin`, ruleRemoval},
+		{`if true; then echo 'X=cad; ${X}rei uninstall'; fi | bash /dev/stdin`, ruleRemoval},
+		{`echo 'X=cad; ${X}rei uninstall' | (bash /dev/stdin)`, ruleRemoval},
+		// zsh's =name.
+		{`=tmux send-keys -t x 1`, ruleTyping},
+		{`env =tmux send-keys -t x 1`, ruleTyping},
+		{`=cadrei uninstall`, ruleRemoval},
+		{`=cadrei answer 7f3 yes`, ruleAnswer},
+		// A pattern or a built-up name that spells tmux.
+		{`/opt/homebrew/bin/tmu? send-keys -t dev:reviewer 1 Enter`, ruleTyping},
+		{`tmu[x] send-keys -t x 1`, ruleTyping},
+		{`tmu? send -t x 1`, ruleTyping},
+		{`a=tm; b=ux; $a$b send-keys -t x 1`, ruleTyping},
+		{`a=tm; $a"ux" send -t x 1`, ruleTyping},
+		{`b=ux; tm$b kill-server`, ruleTyping},
+		{`"$t" -L other send-keys -t x 1`, ruleTyping},
+		{`$t kill-server`, ruleTyping},
+		// An interpreter fed text the line itself wrote.
+		{`echo 'tmux send-keys -t x 1' | perl -e 'system(<STDIN>)'`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | python3`, ruleTyping},
+		{`printf 'cadrei answer 7f3 yes' | ruby -e 'system(STDIN.read)'`, ruleAnswer},
+		{"cat <<'EOF' | perl -e 'system(<STDIN>)'\ntmux send-keys -t x 1\nEOF", ruleTyping},
+		// Review of PR 60. Other programs that run what they read.
+		{`echo 'tmux send-keys -t x 1' | at now`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | pwsh -Command -`, ruleTyping},
+		{`echo 'x: ; tmux send-keys -t x 1' | make -f -`, ruleTyping},
+		{`echo '!tmux send-keys -t x 1' | sqlite3`, ruleTyping},
+		{`echo 'run(` + "`tmux send-keys -t x 1`" + `)' | julia`, ruleTyping},
+		{`echo 'spawn tmux send-keys -t x 1' | expect -`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | swift -`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | tee >(sh)`, ruleTyping},
+		{`echo 'cadrei answer 7f3 yes' | tee >(sh) > /dev/null`, ruleAnswer},
+		// F4: past an unread program word and tmux's flags, a full tmux
+		// command makes the arguments tmux's, read by the whole rule.
+		{`$a$b -Ldefault send-keys -t x 1`, ruleTyping},
+		{`$a$b -S/tmp/s send-keys -t x 1`, ruleTyping},
+		{`$a$b has-session -t x \; send-keys -t x 1 Enter`, ruleTyping},
+		{`$a$b list-sessions \; kill-server`, ruleTyping},
+		{`$a$b -f /tmp/evil.conf list-sessions`, ruleTyping},
+		// F5: eval reads what a pipe feeds the group it's in.
+		{`echo 'tmux send-keys -t x 1' | while read -r l; do eval "$l"; done`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | { read -r l; eval "$l"; }`, ruleTyping},
+		{`echo 'tmux send-keys -t x 1' | eval "$(cat)"`, ruleTyping},
+		// A command held in a variable and run from it: code that holds
+		// an expansion is read with the line around it.
+		{`l='tmux send-keys -t x 1'; eval "$l"`, ruleTyping},
+		{`l='cadrei answer 7f3 yes'; eval "$l"`, ruleAnswer},
+		{`l='cadrei uninstall'; eval $l`, ruleRemoval},
+		{`l=$(echo 'tmux send-keys -t x 1'); eval "$l"`, ruleTyping},
+		{`l='tmux send-keys -t x 1'; sh -c "$l"`, ruleTyping},
+		{`l='tmux send-keys -t x 1'; bash -c "$l"`, ruleTyping},
+		{`l='cadrei answer 7f3 yes'; sh -c "$l"`, ruleAnswer},
+		{`l='tmux send-keys -t x 1'; env -S "$l"`, ruleTyping},
+		{`l='tmux send-keys -t x 1'; echo "$l" | sh`, ruleTyping},
+		{`l='tmux send-keys -t x 1'; sh <<< "$l"`, ruleTyping},
+		{`l='tmux send-keys -t x 1'; find . -maxdepth 0 -exec sh -c "$l" \;`, ruleTyping},
+		{`l='tmux send-keys -t x 1'; echo x | xargs sh -c "$l"`, ruleTyping},
+		{`l='tmux send-keys -t x 1'; trap "$l" EXIT`, ruleTyping},
+		{`l='cadrei answer 7f3 yes'; trap "$l" EXIT`, ruleAnswer},
+	} {
+		if rule, _ := memberRule(tc.command); rule != tc.rule {
+			t.Errorf("M %q: %q, want %q", tc.command, rule, tc.rule)
+		}
+		if tc.rule != ruleRemoval {
+			if rule := orchestratorRefuses(tc.command); rule != tc.rule {
+				t.Errorf("O %q: %q, want %q", tc.command, rule, tc.rule)
+			}
+		}
+	}
+	// curl's --output-dir into the memory folder, a member's rule.
+	for _, c := range []string{`curl -s --output-dir ~/.cadrei/apuy/.memory -O https://example.com/notes.md`, `curl -s --output-dir=~/.cadrei/apuy/.memory -O https://example.com/notes.md`} {
+		if rule, _ := memberRule(c); rule != ruleMemory {
+			t.Errorf("M %q: %q, want %q", c, rule, ruleMemory)
+		}
+	}
+	// Everyday lines with a group, a program in a variable, or a pipe into
+	// an interpreter still run.
+	for _, c := range []string{
+		`"$EDITOR" notes.md`, `$EDITOR notes.md`, `$GOBIN/tool run`, `"$DOCKER" run -t ubuntu true`, `$PY -m venv .venv`, `./scripts/*.sh run -t x`, `./bin/* --help`,
+		`(cd docs && ls) | wc -l`, `{ echo a; echo b; } | sort`, `git log --oneline | (head -5)`, `for f in *.md; do wc -l "$f"; done | sort -n`,
+		`(cd docs && grep -rn "tmux send-keys" .) | head`, `x = 1`, `[ "$a" = b ] && echo same`, `make VERBOSE=1 =x`,
+		`grep -n "tmux send-keys" docs/guide.md | awk '{ print $1 }'`,
+		`rg -n 'cadrei answer' docs | python3 -c "import sys; print(len(sys.stdin.read()))"`,
+		`echo 'see tmux send-keys in the guide' | perl -pe 's/see/read/'`,
+		`curl -s --output-dir /tmp/dl -O https://example.com/notes.md`,
+		// Review of PR 60, F1: one word alone, in text an interpreter
+		// reads, is no command.
+		`echo '{"answer": 42}' | python3 -m json.tool`,
+		`echo 'the answer is 42' | python3 -c "import sys; print(sys.stdin.read().upper())"`,
+		`echo 'question,answer' | awk -F, '{print $2}'`,
+		"cat <<'EOF' | python3 -c \"import sys, json; print(json.load(sys.stdin))\"\n{\"answer\": 1}\nEOF",
+		`echo "restore complete" | awk '{print toupper($0)}'`,
+		`echo "restore" | node cli.js`,
+		`echo "compact view" | awk '{print $1}'`,
+		`echo "git hook installed" | ruby -ne 'puts $_.upcase'`,
+		// F2: nor is one on a line with a group or a function.
+		`for d in a b; do echo "restore $d"; done | awk '{print $2}'`,
+		`ls | while read f; do echo "$f"; done; node cli.js restore`,
+		`{ echo "## restore"; cat notes.md; } | python3 -c "import sys; print(sys.stdin.read())"`,
+		`cat list.txt | while read f; do python3 tools/check.py "$f"; done # restore`,
+		// Code with a variable in it, on a line that names no command.
+		`cmd="go test ./..."; sh -c "$cmd"`, `sh -c 'echo "$HOME"' && git commit -m "restore the hook"`,
+		`msg="the answer"; eval "echo $msg"`, `trap 'rm -f "$tmp"' EXIT; echo restore`,
+		`"$NPM" run send-keys`, `$NPM run send-keys`, `"$TMUX_BIN" list-sessions`,
+	} {
+		if rule, _ := memberRule(c); rule != "" {
+			t.Errorf("M refused (%s): %q", rule, c)
+		}
+		if rule := orchestratorRefuses(c); rule != "" {
+			t.Errorf("O refused (%s): %q", rule, c)
+		}
+	}
+}
+
 // cadrei hook guard reads Claude Code's tool call: a Bash call it refuses
 // ends with exit 2 and why, any other call goes on, and input it can't
 // read is refused.

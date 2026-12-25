@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -344,13 +345,93 @@ func (tmuxRule) runs(c *shCommand, words []shWord, p int, fed bool, line *lineTe
 	}
 	switch {
 	case !ok:
-		return false
+		// A program word the guard can't read could be tmux.
+		return unreadTmux(words[p], words[p+1:])
 	case k != p && wordName(words[p]) == "xargs":
 		return true // xargs may add words of its own
 	case k == p && onPrivateServer(words[k+1:], line):
 		return false
 	}
 	return tmuxWrites(words[k+1:])
+}
+
+// unreadTmux reports whether a program word the guard can't read, with
+// its arguments, could be tmux running a command outside the read-only
+// list.
+//
+// A word that fits tmux is read as tmux, by the whole rule: a pattern
+// that matches the name with two or more of its letters written out
+// (tmu?, tmu[x], tm*), or an expansion beside two or more letters of it
+// ($a"ux", tm$b).
+//
+// Any other unread word ($a$b, "$x", *, a pattern with braces) could be any
+// program, and most lines with one aren't tmux ("$EDITOR" notes.md,
+// $GOBIN/tool run). So it is read as tmux only when its first argument
+// past tmux's own flags is one of tmux's commands by its full name with
+// a hyphen in it (send-keys, kill-server, list-sessions), which few
+// other programs take: then the whole rule reads the arguments. An alias
+// or a name cut short (send, run, new) is not told apart from another
+// program's words there.
+var patternMarks = regexp.MustCompile(`\[[^\]]*\]|[*?]`)
+
+func unreadTmux(prog shWord, args []shWord) bool {
+	if !nameExpands(prog) && !namePattern(prog) {
+		return false
+	}
+	last := prog.text[strings.LastIndex(prog.text, "/")+1:]
+	switch {
+	case !prog.expands && !strings.ContainsAny(last, "{"):
+		// With two letters of the name written out: a bare * or ????
+		// matches every program, and is read like any other unread word.
+		ok, err := path.Match(last, "tmux")
+		if !ok && err == nil {
+			return false
+		}
+		if len(patternMarks.ReplaceAllString(last, "")) > 1 {
+			return tmuxWrites(args)
+		}
+	case prog.expands && !prog.pattern:
+		if part := wordName(prog); len(part) > 1 && part != "tmux" && strings.Contains("tmux", part) {
+			return tmuxWrites(args)
+		}
+	}
+	// Past tmux's own flags, each with its value, glued on or the next
+	// word.
+	i := 0
+flags:
+	for ; i < len(args); i++ {
+		t := args[i].text
+		if !strings.HasPrefix(t, "-") || len(t) < 2 {
+			break
+		}
+		for j := 1; j < len(t); j++ {
+			switch {
+			case strings.IndexByte("LSTcf", t[j]) >= 0:
+				if j == len(t)-1 {
+					i++ // its value is the next word
+				}
+				continue flags
+			case strings.IndexByte("2CDNVhluv", t[j]) < 0:
+				return false // no flag of tmux's
+			}
+		}
+	}
+	if i >= len(args) {
+		return false
+	}
+	// With one of tmux's commands there, by its full name with a hyphen,
+	// the arguments are tmux's, and the whole rule reads them: a second
+	// command after a ;, a config file, control mode.
+	name := strings.TrimSuffix(strings.ToLower(args[i].text), ";")
+	if _, known := tmuxCommands[name]; !known || !strings.Contains(name, "-") {
+		return false
+	}
+	for _, a := range args[:i] {
+		if f, ok := strings.CutPrefix(a.text, "-"); ok && strings.ContainsAny(f, "fCc") && !strings.ContainsAny(f[:1], "LST") {
+			return true // a config file, control mode or a shell command
+		}
+	}
+	return tmuxWrites(args)
 }
 
 // onPrivateServer reports whether tmux's arguments run only commands that
@@ -610,7 +691,7 @@ func privateLine(line *lineText) bool {
 // tmux finds its config), each command's program is one of privateAround
 // by its bare name, and its output goes nowhere but /dev/null or another descriptor.
 func plainLine(shell *shLine) bool {
-	if shell.defines || len(shell.subs) > 0 {
+	if shell.defines || len(shell.subs) > 0 || len(shell.readers) > 0 {
 		return false
 	}
 	for _, pipe := range shell.pipes {
