@@ -898,6 +898,62 @@ check "and the badge goes back to 0" test "$(tm show-options -qv -t =cadrei-demo
 check "stop has no --with-orchestrator" bash -c "! cadrei stop --all --with-orchestrator --yes 2>/dev/null && running cadrei-demo"
 tm kill-session -t =cadrei-demo
 
+echo "cadrei trust (0.2.3)"
+# What a stand-in can prove with the real program: trust is off until you
+# turn it on, only you can turn it on, and a conf line can't. An answer
+# under trust needs a real member, so that's in tests/live-prompts.sh.
+cadrei init trusty >/dev/null
+TC="$HOME/.cadrei/trusty"
+TJ="$HOME/.cadrei/config/trust.json"
+# trust_run <args>: cadrei trust <args> in the new crew, its exit status
+# and its output as one line in $out.
+trust_run() { local s=0 o; o=$(cd "$TC" && cadrei trust "$@" 2>&1 </dev/null) || s=$?; out="$s $(flat <<<"$o")"; }
+trust_run
+check "a new crew has trust off" grep -q "^0 Trust is off for trusty: you answer every question yourself." <<<"$out"
+# cadrei trust on reads the typed word from the controlling terminal, so
+# this run has none: orphaned (under no agent session, as own is) and in a
+# session of its own. The helper runs nothing and ends with 99 when a
+# terminal can still be opened.
+notty='import os, sys
+pid = os.fork()
+if pid:
+    st = os.waitpid(pid, 0)[1]
+    sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 1)
+os.setsid()
+try:
+    os.close(os.open("/dev/tty", os.O_RDWR))
+except OSError:
+    os.execvp(sys.argv[1], sys.argv[1:])
+os._exit(99)'
+( (sleep 0.3; cd "$TC"; s=0; env -u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_SESSION_ID python3 -I -c "$notty" cadrei trust on > "$T/trust-notty" 2>&1 </dev/null || s=$?; echo "$s" > "$T/trust-notty.code") & )
+for _ in $(seq 100); do [ -e "$T/trust-notty.code" ] && break; sleep 0.1; done
+if [ "$(cat "$T/trust-notty.code" 2>/dev/null)" = 99 ]; then
+  echo "  skip trust on without a terminal: this run couldn't get away from its terminal"
+else
+  check "trust on without a terminal refuses" bash -c "test \"\$(cat '$T/trust-notty.code')\" = 1 && flat < '$T/trust-notty' | grep -q 'cadrei trust on needs a terminal to read your answer from.'"
+  check "and turns nothing on" test ! -e "$TJ"
+fi
+CLAUDECODE=1 trust_run on
+check "trust on under Claude Code refuses" grep -q "^1 cadrei: only you can turn this on, in your own terminal, outside Claude Code." <<<"$out"
+check "and turns nothing on there either" test ! -e "$TJ"
+trust_run off
+check "trust off on a crew with trust off says so" grep -q "^0 Trust was already off for trusty." <<<"$out"
+trust_run log
+check "trust log on a fresh crew has nothing yet" grep -q "^0 No routine question was answered under trust yet." <<<"$out"
+trust_run bogus
+check "an unknown form fails with the usage line" grep -q "^1 cadrei: use cadrei trust to see it, cadrei trust on or cadrei trust off to change it, or cadrei trust log to see what was answered." <<<"$out"
+echo "TRUST=on" >> "$TC/cadrei.conf"
+trust_run
+check "TRUST=on in cadrei.conf turns nothing on" bash -c "grep -q '^0 Trust is off for trusty' <<<\"\$1\" && test ! -e '$TJ'" _ "$out"
+OS="$C/.claude/build/orchestrator-settings.json"
+check "the orchestrator's settings deny its file tools cadrei's settings and the build folder" bash -c "grep -q '\"deny\"' '$OS' && for tool in Edit Write; do grep -qF \"\$tool(/$HOME/.cadrei/config/**)\" '$OS' && grep -qF \"\$tool(/$C/.claude/build/**)\" '$OS' || exit 1; done"
+rm -f "$T/args-demo-dev-app-engineer"
+(cd "$C" && cadrei up dev/engineer app >/dev/null)
+copy=$(args_of demo-dev-app-engineer | grep -A1 -x -- --settings | tail -1)
+check "the settings a member runs with deny cadrei trust" bash -c "grep -q '\"deny\"' '$copy' && grep -qF 'Bash(cadrei trust:*)' '$copy'"
+(cd "$C" && cadrei stop --all --yes >/dev/null)
+rm -rf "$TC"
+
 echo "cadreis"
 cd "$T"
 check "use names a cadrei, by name only" bash -c "cadrei use life | grep -q 'life is your default crew now.' && ! cadrei use '$HOME/.cadrei/life' 2>/dev/null && cadrei use demo >/dev/null"
