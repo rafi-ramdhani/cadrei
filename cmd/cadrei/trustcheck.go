@@ -284,15 +284,20 @@ func stampAnswer(build string, w *waitingOn, choice string, now time.Time) bool 
 	return on && err == nil
 }
 
-// clearStamp takes any stamp off w's request, as an ask for its code
-// does: the user's press answers it then.
+// clearStamp takes off w's request the stamp w was read with, and only
+// that one: a stamp another allowed call left since is that call's, and
+// stays for it. It's compared under the member's lock.
 func clearStamp(build string, w *waitingOn) {
-	if w.req.Trusted == nil {
+	read := w.req.Trusted
+	if read == nil {
 		return
 	}
 	session.ChangeState(build, w.name, guardLockWait, func(st *session.State) *session.State {
 		i := slices.IndexFunc(st.Requests(), func(r *session.Request) bool { return r.Code == w.req.Code })
 		if i < 0 || st.Open[i].Trusted == nil {
+			return st
+		}
+		if now := st.Open[i].Trusted; now.Choice != read.Choice || !now.At.Equal(read.At) {
 			return st
 		}
 		next := *st

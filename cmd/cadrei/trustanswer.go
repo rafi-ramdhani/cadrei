@@ -66,9 +66,8 @@ func (ta *trustAnswer) by() string {
 }
 
 // recheck runs every check for trust again, for an answer the guard
-// allowed, and says why it can't go out, or "". A failed check takes the
-// stamp off and, while trust covers the request, is written down as not
-// pressed.
+// allowed, and says why it can't go out, or "". A failed check is written
+// down as not pressed while trust covers the request.
 func (ta *trustAnswer) recheck(screen string) string {
 	if !ta.byTrust() {
 		return ""
@@ -88,7 +87,15 @@ func (ta *trustAnswer) recheck(screen string) string {
 	if why == "" {
 		return ""
 	}
-	clearStamp(ta.build, ta.w)
+	// Only a stale stamp comes off here. A fresh one stays, though this
+	// answer failed: it may be another allowed call's (two calls for one
+	// code, both guards run first), and with it gone that call would find
+	// no stamp and go out as the user's, unchecked. Left on, that call
+	// runs every check itself. It comes off when the guard next speaks
+	// about this code, or here once it's stale.
+	if !ta.stamp.Fresh(time.Now()) {
+		clearStamp(ta.build, ta.w)
+	}
 	if ta.covered {
 		ta.write(trust.NotPressed(short))
 	}

@@ -136,6 +136,92 @@ func TestAStaleStampAfterOffPressesNothing(t *testing.T) {
 	}
 }
 
+// N1: two allowed calls for one code, both guard runs before either
+// answer. The first answer's failed check must not take off the second
+// call's stamp: with it gone, the second went out with no second check,
+// as the user's. The second call finds its stamp and runs every check
+// itself: it goes out by trust when they pass, and presses nothing when
+// one fails. Never unchecked, never as the user's.
+func TestTwoAllowedCallsForOneCode(t *testing.T) {
+	for name, refused := range map[string]bool{"the second passes its checks": false, "the second fails one": true} {
+		t.Run(name, func(t *testing.T) {
+			home, c, transcript := trustHome(t)
+			req := routineMember(t, home, c)
+			for _, choice := range []string{"1", "2"} {
+				if _, out, _ := guardTrust(t, c, "default", "cadrei answer "+req.Code+" "+choice, transcript); !allowed(out) {
+					t.Fatalf("guard %s: %s", choice, out)
+				}
+			}
+			ownTerminal(t)
+			if n, _, errOut := call("answer", req.Code, "1"); n != 1 || !strings.Contains(flat(errOut), "the guard allowed another choice") {
+				t.Fatalf("the first: %d %q", n, errOut)
+			}
+			noKey(t, home)
+			if got := engineerState(t, c); got == nil || got.Trusted == nil || got.Trusted.Choice != "2" {
+				t.Fatalf("the second call's stamp is gone: %+v", got)
+			}
+			if refused {
+				// A check only the answer's own side can fail now.
+				writeTranscript(t, home, c, "2.1.357")
+			}
+			n, _, errOut := call("answer", req.Code, "2")
+			lines := logLines(t, c)
+			counts, _ := trust.ReadCounts(c)
+			if lines[0].By != trust.ByTrust || lines[0].Ended != "not pressed: another choice was allowed" {
+				t.Errorf("the first line: %+v", lines[0])
+			}
+			if refused {
+				noKey(t, home)
+				if n != 1 || len(lines) != 2 || lines[1].By != trust.ByTrust || !strings.HasPrefix(lines[1].Ended, "not pressed") || counts.Pressed != 0 {
+					t.Errorf("exit %d %q, log %+v, counts %+v", n, errOut, lines, counts)
+				}
+				return
+			}
+			if k := key(t, home, "engineer"); n != 0 || k != "2" {
+				t.Errorf("exit %d, key %q: %q", n, k, errOut)
+			}
+			if len(lines) != 2 || lines[1].By != trust.ByTrust || lines[1].Ended != trust.Gone || counts != (trust.Counts{Written: 2, Pressed: 1}) {
+				t.Errorf("log %+v, counts %+v", lines, counts)
+			}
+		})
+	}
+}
+
+// N1, the same command twice: the first answer fails a check of its own,
+// and the second, with the same choice, is still checked.
+func TestAFailedCheckLeavesAFreshStampOn(t *testing.T) {
+	home, c, transcript := trustHome(t)
+	req := routineMember(t, home, c)
+	if _, out, _ := guardTrust(t, c, "default", "cadrei answer "+req.Code+" 2", transcript); !allowed(out) {
+		t.Fatalf("guard: %s", out)
+	}
+	writeTranscript(t, home, c, "2.1.357")
+	ownTerminal(t)
+	for i := 0; i < 2; i++ {
+		if n, _, errOut := call("answer", req.Code, "2"); n != 1 {
+			t.Fatalf("try %d went out: %q", i+1, errOut)
+		}
+	}
+	noKey(t, home)
+	for _, l := range logLines(t, c) {
+		if l.By != trust.ByTrust || !strings.HasPrefix(l.Ended, "not pressed") {
+			t.Errorf("line: %+v", l)
+		}
+	}
+	// No dead end: once the stamp is stale it comes off, and the next is
+	// the user's own.
+	ageStamp(t, c, session.StampFor+time.Second)
+	if n, _, errOut := call("answer", req.Code, "2"); n != 1 || !strings.Contains(flat(errOut), "too old") {
+		t.Fatalf("the stale try: %d %q", n, errOut)
+	}
+	if n, _, errOut := call("answer", req.Code, "2"); n != 0 {
+		t.Fatalf("the user's own: %d %q", n, errOut)
+	}
+	if l := logLines(t, c); l[len(l)-1].By != trust.ByUser {
+		t.Errorf("last line: %+v", l[len(l)-1])
+	}
+}
+
 // L13: a stamp doesn't outlive what the guard says next about its code,
 // a refusal included.
 func TestAStampComesOffWhenTheGuardSpeaksAgain(t *testing.T) {

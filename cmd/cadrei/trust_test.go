@@ -607,8 +607,11 @@ func TestAnAllowedAnswerIsCheckedAgain(t *testing.T) {
 	if len(lines) != 1 || lines[0].By != trust.ByTrust || lines[0].Ended != "not pressed: another choice was allowed" || lines[0].Pick != 2 {
 		t.Errorf("log after B5: %+v", lines)
 	}
-	if got := engineerState(t, c); got == nil || got.Trusted != nil {
-		t.Errorf("the stamp is still on: %+v", got)
+	// The stamp was for another choice, so it may be another call's: it
+	// stays on for that call to be checked by (N1), and the guard takes
+	// it off when it next speaks about this code, as it does just below.
+	if got := engineerState(t, c); got == nil || got.Trusted == nil || got.Trusted.Choice != "1" {
+		t.Errorf("the other choice's stamp is gone: %+v", got)
 	}
 	// C10 again, on the answer's own side: an older Claude Code.
 	allow("2")
