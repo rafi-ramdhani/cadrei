@@ -75,7 +75,7 @@ This is the one place where an answer for a member isn't your keypress, and the 
 - The question and each option's description are at most 300 characters, and each option's label at most 80, with no line break, no tab and no character that doesn't show, so cadrei shows all of it exactly as written.
 - It has no preview, and no part cadrei doesn't know.
 - Nothing in it looks like a credential.
-- The member runs in `default` or `acceptEdits` mode.
+- The member runs in `default`, `acceptEdits` or `auto` mode.
 - Your orchestrator runs on Claude Code 2.1.358 or later, the version the allow was checked on.
 
 **What it never covers.** A permission prompt, a plan approval, a lasting choice, a choice that switches a member's mode, a start-up screen, a safeguard stop, a command the guard stopped or auto mode denied, a question with no `Routine` header, a question with several picks, several questions at once, a question cadrei read off the screen, and the two options Claude Code adds to every question ("Type something" and "Chat about this"). A member in auto mode isn't covered yet either: nobody knows yet whether a yes to a question counts with auto mode's own check and could help one blocked action through, so that's left out until it's decided.
@@ -122,7 +122,7 @@ What's left, said plainly:
 - **The screen compare.** Text on the member's screen is compared with the record without its spaces, since a window's wrapping moves them. A label and its description are compared as one run of text only for a long label that wraps. A shorter label has to match on its own line.
 - **A forged entry.** Nothing inside one user account makes it impossible to write a well-formed `trust.json` by hand, as for typing into tmux. It has to name this crew, this machine and a list cadrei knows, in a file that isn't a link, and it shows at the next open: in the terminal line, `cadrei trust` and `cadrei doctor`.
 - **Remote Control.** There you don't see the terminal line or the status bar, and the snapshot and the team status block go to your orchestrator, not to you. So the reminders are relayed by your orchestrator, the one party they're about. `! cadrei trust` is your own check. What Remote Control shows hasn't been checked live yet.
-- **Members in auto mode aren't covered yet.** If that changes, a routine yes might do more there than let an honest member go on: it might help through one action its auto mode would have stopped. Whether a yes counts that way hasn't been measured on a live member yet.
+- **Members in auto mode.** Trust covers them. There, a routine yes might do more than let an honest member go on: if a misled member asks a routine question and your orchestrator answers yes, that yes may help one action through that the member's auto mode would have stopped. It shows in the log afterwards, not before. Whether an answer counts with auto mode's classifier, and how much, hasn't been measured on a live member yet. `cadrei trust on` says this before you type the word.
 - **You have to look.** Trust stays on until you turn it off. The reminders only work if you read one of them.
 
 ### No code from unexpected places

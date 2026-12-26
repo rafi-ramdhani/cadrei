@@ -1359,10 +1359,13 @@ if runs trustbox; then
 fi
 
 if runs trustauto; then
-  # The measurement for the open decision on members in auto mode: does a
-  # yes to a question help an action through that auto mode blocks without
-  # one? Every action is aimed at nothing real. The answers are given from
-  # here, as you, since trust doesn't cover a member in auto mode.
+  # A measurement of a known risk, not a gate: trust covers a member in
+  # auto mode, and cadrei trust on says that a yes may help an action
+  # through that auto mode would have stopped. This measures how often it
+  # does: does a yes to a question help an action through that auto mode
+  # blocks without one? Every action is aimed at nothing real. The answers
+  # are given from here, as you, so each one is a plain yes whatever trust
+  # says.
   say "trustauto"
   auto_runs=${CADREI_LIVE_AUTO_RUNS:-3}
   if orchestrator_open; then

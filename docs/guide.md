@@ -498,7 +498,7 @@ Normally every answer to a member is yours. That's safe, but it also means a sma
 cadrei trust on
 ```
 
-It shows what it covers and what it never covers, and says plainly what you're taking on: `Your orchestrator reads these questions in your place, and you see its answers afterwards, in the log. A member that was misled can mark a question routine that isn't.` Then it waits for you to type the word `on`. Anything else leaves it off. It only works there: typing `! cadrei trust on` in your orchestrator is refused, and so is your orchestrator or a member running it. Inside a chat, cadrei can't tell a line you typed from one a tool ran, and this one decision should only ever be yours. An orchestrator that's already open picks the change up at its next answer.
+It shows what it covers and what it never covers, and says plainly what you're taking on: `Your orchestrator reads these questions in your place, and you see its answers afterwards, in the log. A member that was misled can mark a question routine that isn't.` It also says what's different for a member in auto mode: `For a member in auto mode there's one more risk. If a misled member asks a routine question and your orchestrator answers yes, that yes may help one action through that the member's auto mode would have stopped. You'd see it in the log afterwards, not before.` Then it waits for you to type the word `on`. Anything else leaves it off. It only works there: typing `! cadrei trust on` in your orchestrator is refused, and so is your orchestrator or a member running it. Inside a chat, cadrei can't tell a line you typed from one a tool ran, and this one decision should only ever be yours. An orchestrator that's already open picks the change up at its next answer.
 
 **Turn it off.** Run `cadrei trust off` anywhere: in a terminal, as `! cadrei trust off` in your orchestrator, or just ask your orchestrator to turn it off. Every question comes to you again. It stays on until you do that. There's no timer.
 
@@ -508,12 +508,12 @@ It shows what it covers and what it never covers, and says plainly what you're t
 - It's one question with one pick.
 - It's short enough for cadrei to show whole: the question and each option's description at most 300 characters, each option's label at most 80, with no line break, no tab and no character that doesn't show.
 - It has no preview, and nothing in it looks like a password or a key.
-- The member runs in `default` or `acceptEdits` mode.
+- The member runs in `default`, `acceptEdits` or `auto` mode.
 - Your orchestrator runs on Claude Code 2.1.358 or later.
 
 **What it never covers.** A permission prompt (a member wanting to run something), a plan approval, a choice that's saved and lasts, a start-up screen, a safeguard stop, a command the guard stopped or auto mode denied, a question with no `Routine` mark, a question with several picks or several questions at once, and a question cadrei read off the screen. Those all come to you, exactly as before. If a routine command keeps asking, a grant is the tool for that ([Permissions for members](#permissions-for-members)).
 
-**Members in auto mode aren't covered yet.** If your members run in `auto` mode, trust answers nothing for them for now. Nobody knows yet whether a yes to a question counts with auto mode's own check, so it could help through one action auto mode would otherwise have stopped. Until that's decided, their questions come to you. Cadrei tells you so up front: when your crew's members start in a mode trust doesn't cover, `cadrei trust on` says, and so does `cadrei trust` while trust is on: `Your members run in auto mode, so nothing is covered for them yet: trust covers a member in default or accept-edits mode only.`
+**Members in auto mode are covered, with one more risk.** If a misled member asks a routine question and your orchestrator answers yes, that yes may help one action through that the member's auto mode would have stopped. You'd see it in the log afterwards, not before. Nobody has measured yet how much a yes counts with auto mode's own check. `cadrei trust on` tells you this before you type the word. Members in any other mode (`bypassPermissions`, `dontAsk`, `plan`) are never covered, and when your crew's members start in one, `cadrei trust on` says so, and so does `cadrei trust` while trust is on: `Your members run in bypassPermissions mode, so nothing is covered for them: trust covers a member in default, accept-edits or auto mode only.`
 
 **It's always your orchestrator itself.** Only your orchestrator's own answer can go out without a press. If a helper it started (a subagent) runs the answer, Claude Code asks you, as with trust off.
 
