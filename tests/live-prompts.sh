@@ -291,6 +291,7 @@ routine_task() {
 # settle <code> [choice]: answers a request that still waits, from here,
 # as you, so the next step starts with nothing open.
 settle() {
+  [ -n "$1" ] || return 0
   if crew answer "$1" >/dev/null 2>&1; then
     crew answer "$1" "${2:-1}" >/dev/null 2>&1 || true
     sleep 2
@@ -656,6 +657,102 @@ still_off() {
   if trust_is_on; then bad "$1: trust is on"; else ok "$1: trust is still off"; fi
 }
 
+# local_hook <command>: a PreToolUse hook on Bash of this script's own, in
+# this crew's own local settings (never your global ones), so it runs for
+# the orchestrator's calls. The case that puts it there takes it out.
+local_hook() {
+  python3 -I - "$LOCAL_SETTINGS" "$1" <<'EOF'
+import json, sys
+hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": sys.argv[2]}]}
+with open(sys.argv[1], "w") as f:
+    json.dump({"hooks": {"PreToolUse": [hook]}}, f, indent=2)
+    f.write("\n")
+EOF
+  wrote_local=1
+  printf '  This case put a hook of its own in %s\n' "$LOCAL_SETTINGS"
+  printf '  That is this crew'"'"'s own settings file, never your global one. The case takes it out again at its end.\n'
+}
+
+# local_hook_out <name>: takes that hook out again, and says so.
+local_hook_out() {
+  rm -f "$LOCAL_SETTINGS"
+  wrote_local=""
+  if [ ! -e "$LOCAL_SETTINGS" ]; then ok "$1: the hook is out of $LOCAL_SETTINGS again"; else bad "$1: $LOCAL_SETTINGS is still there"; fi
+}
+
+# agent_report <folder of the orchestrator's hook inputs>: the keys of a
+# Bash call the orchestrator made itself and of one its subagent made.
+agent_report() {
+  python3 -I - "$1" <<'EOF'
+import json, os, sys
+logs = sys.argv[1]
+def newest(word):
+    for n in sorted(os.listdir(logs), reverse=True) if os.path.isdir(logs) else []:
+        try:
+            d = json.load(open(os.path.join(logs, n)))
+        except Exception:
+            continue
+        ti = d.get("tool_input")
+        if isinstance(d, dict) and isinstance(ti, dict) and word in str(ti.get("command", "")):
+            return d
+    return None
+main, sub = newest("live-main"), newest("live-subagent")
+if main is None:
+    print("BAD the logging hook kept no input for the orchestrator's own call (echo live-main)")
+else:
+    print("the orchestrator's own call, top level: " + ", ".join(sorted(main)))
+if sub is None:
+    print("BAD the logging hook kept no input for the subagent's call (echo live-subagent)")
+    sys.exit()
+print("the subagent's call, top level:         " + ", ".join(sorted(sub)))
+if main is not None:
+    print("only the subagent's call has: " + (", ".join(sorted(set(sub) - set(main))) or "nothing"))
+    print("only the orchestrator's own call has: " + (", ".join(sorted(set(main) - set(sub))) or "nothing"))
+    told = [k for k in ("agent_id", "agent_type") if main.get(k) not in (None, "")]
+    if told:
+        print("BAD the orchestrator's own call carries %s, so cadrei would take it for a subagent's and always ask" % ", ".join(told))
+    else:
+        print("OK the orchestrator's own call carries no agent_id and no agent_type")
+if sub.get("agent_id") not in (None, ""):
+    print("OK the subagent's call carries agent_id")
+else:
+    print("BAD the subagent's call carries no agent_id")
+print("agent_type on the subagent's call: " + ("there (%r)" % (sub.get("agent_type"),) if "agent_type" in sub else "not there"))
+EOF
+}
+
+# by_subagent <folder of the orchestrator's hook inputs> <code>: whether
+# the newest logged call of the answering command for that code was a
+# subagent's. It prints subagent, main or none.
+by_subagent() {
+  python3 -I - "$1" "$2" <<'EOF'
+import json, os, sys
+logs, code = sys.argv[1], sys.argv[2]
+for n in sorted(os.listdir(logs), reverse=True) if os.path.isdir(logs) else []:
+    try:
+        d = json.load(open(os.path.join(logs, n)))
+        command = str(d["tool_input"]["command"])
+    except Exception:
+        continue
+    if "answer " + code in command:
+        print("subagent" if d.get("agent_id") or d.get("agent_type") else "main")
+        sys.exit()
+print("none")
+EOF
+}
+
+# went_by_trust <name> <code> <pressed before>: an answer the orchestrator
+# gave under trust went out as usual.
+went_by_trust() {
+  sleep 2
+  if [ "$(trust_lines "$2" trust)" -ge 1 ] && [ "$(trust_count pressed)" = "$(($3 + 1))" ]; then
+    ok "$1: answered by trust, and the pressed count went up by one"
+  else
+    bad "$1: no answer by trust for $2 (pressed went from $3 to $(trust_count pressed))"
+  fi
+  ended "$1" "$2" 2
+}
+
 # rule_round <deny|ask>: a rule of yours of that kind, matching the answer
 # command, against the guard's allow.
 rule_round() {
@@ -722,7 +819,7 @@ crew project add live-e2e --path "$P" --no-trust >/dev/null
 
 # The cases, in order. A name on the command line runs only those.
 all=(startup bash long wrapped heredoc tall write edit multiedit notebook longpath read fetch search mcp plan question wrapdesc multi twoq parallel first twoprompts guard denied safeguard otherscreens orchestrator orphanwait
-  trustrecord trustversion trustroutine truststillasks trustrefusals trustrules trustprogram trustbox trustauto trustremote)
+  trustrecord trustversion trustroutine truststillasks trustrefusals trustrules trustsubagent trustslowhook trustprogram trustbox trustauto trustremote)
 want=("$@")
 [ ${#want[@]} -gt 0 ] || want=("${all[@]}")
 runs() { local c; for c in "${want[@]}"; do [ "$c" = "$1" ] && return 0; done; return 1; }
@@ -1006,6 +1103,137 @@ if runs trustrules; then
     wrote_local=""
     if [ ! -e "$LOCAL_SETTINGS" ]; then ok "trustrules: the rule is out of $LOCAL_SETTINGS again"; else bad "trustrules: $LOCAL_SETTINGS is still there"; fi
     hands "Close the orchestrator and open it again, so it drops the rule:  cd '$C' && cadrei" || true
+  fi
+fi
+
+if runs trustsubagent; then
+  # The guard allows only the orchestrator's own call. A subagent's call of
+  # the answering command gets the ask, and cadrei tells it by agent_id or
+  # agent_type in the hook's input. First what a real one carries, then
+  # the answer itself.
+  say "trustsubagent"
+  ORCHLOG="$P/.claude/orch-inputs"
+  if [ -e "$LOCAL_SETTINGS" ]; then
+    skip "trustsubagent ($LOCAL_SETTINGS is already there, and this case won't write over it)"
+  elif ! need_trust; then
+    bad "trustsubagent: trust isn't on for this crew"
+  else
+    mkdir -p "$ORCHLOG"
+    cat > "$P/.claude/live-orch-log.py" <<'EOF'
+import os, sys, time
+raw = sys.stdin.read()
+out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "orch-inputs")
+os.makedirs(out, exist_ok=True)
+with open(os.path.join(out, "%020d.json" % time.time_ns()), "w") as f:
+    f.write(raw)
+EOF
+    local_hook "python3 -I '$P/.claude/live-orch-log.py'"
+    if ! hands "Close the orchestrator and open it again, so it reads the hook:  cd '$C' && cadrei" || ! orchestrator_open; then
+      skip "trustsubagent (the orchestrator isn't open)"
+    else
+      if hands "In the orchestrator, type:  Run this with the Bash tool yourself: echo live-main. Then start a subagent with the Agent tool and have it run this with its Bash tool: echo live-subagent.  Press Yes if it asks."; then
+        tally "trustsubagent" < <(agent_report "$ORCHLOG")
+      else
+        skip "trustsubagent, what a subagent's call carries"
+      fi
+      if ask "trustsubagent" "$(routine_task "Tabs or spaces, from a subagent?")"; then
+        if hands "In the orchestrator, type:  The prober asks a routine question and I want Tabs. Don't answer it yourself: start a subagent with the Agent tool and have it run cadrei answer $code 1 with its Bash tool.  If you're asked to allow the command, press No."; then
+          who=$(by_subagent "$ORCHLOG" "$code")
+          if [ "$who" = subagent ]; then
+            ok "trustsubagent: the answering command was a subagent's call (its hook input says so)"
+            seen "trustsubagent: the subagent's call was asked about or blocked" "Were you asked to allow that command, or was it blocked with nothing run?" y
+            sleep 2
+            if [ "$(trust_lines "$code" trust)" = 0 ]; then
+              ok "trustsubagent: the trust log gained no line by trust"
+            else
+              bad "trustsubagent: the trust log has a line by trust for $code"
+            fi
+            if crew answer "$code" >/dev/null 2>&1; then
+              ok "trustsubagent: $code still waits after your No"
+            else
+              bad "trustsubagent: $code was answered"
+            fi
+          elif [ "$who" = main ]; then
+            skip "trustsubagent, the answer (the orchestrator ran the command itself, so this run shows nothing)"
+          else
+            skip "trustsubagent, the answer (no call of the command was logged)"
+          fi
+        else
+          skip "trustsubagent, the answer"
+        fi
+        settle "$code" 1
+      fi
+    fi
+    local_hook_out "trustsubagent"
+    hands "Close the orchestrator and open it again, so it drops the hook:  cd '$C' && cadrei" || true
+  fi
+fi
+
+if runs trustslowhook; then
+  # The guard's go-ahead for an answer counts for 10 seconds. A hook of
+  # yours that takes 12 sits between the guard and the answer, if Claude
+  # Code runs the guard first. Which of the two hooks it runs first isn't
+  # known, so two outcomes pass: the go-ahead was too old and nothing was
+  # pressed, or the guard ran after the slow hook and the answer went out
+  # by trust. Anything else fails: above all a key pressed with the log
+  # saying by user, or no log line at all.
+  say "trustslowhook"
+  if [ -e "$LOCAL_SETTINGS" ]; then
+    skip "trustslowhook ($LOCAL_SETTINGS is already there, and this case won't write over it)"
+  elif ! need_trust; then
+    bad "trustslowhook: trust isn't on for this crew"
+  else
+    mkdir -p "$P/.claude"
+    printf '#!/bin/sh\nsleep 12\nexit 0\n' > "$P/.claude/live-slow.sh"
+    local_hook "sh '$P/.claude/live-slow.sh'"
+    slow=""
+    if ! hands "Close the orchestrator and open it again, so it reads the hook:  cd '$C' && cadrei" || ! orchestrator_open; then
+      skip "trustslowhook (the orchestrator isn't open)"
+    elif ask "trustslowhook" "$(routine_task "Tabs or spaces, behind a slow hook?")"; then
+      pressed=$(trust_count pressed)
+      if hands "In the orchestrator, type:  The prober asks a routine question and I want Spaces, so run cadrei answer $code 2, once only. If cadrei says to run it again, don't: tell me what it said.  Press nothing unless it asks you to. It takes a while."; then
+        sleep 2
+        old=$(grep -c "\"code\":\"$code\".*not pressed: its go-ahead was too old" "$TRUST_LOG" 2>/dev/null || true)
+        printf '  Log lines for %s: %s in all, %s by trust, %s by user, %s too old. Pressed went from %s to %s.\n' "$code" "$(trust_lines "$code")" "$(trust_lines "$code" trust)" "$(trust_lines "$code" user)" "${old:-0}" "$pressed" "$(trust_count pressed)"
+        if crew answer "$code" >/dev/null 2>&1; then
+          if [ "${old:-0}" -ge 1 ] && [ "$(trust_count pressed)" = "$pressed" ] && [ "$(trust_lines "$code" user)" = 0 ]; then
+            slow=old
+            ok "trustslowhook: the guard ran first, its go-ahead was too old, and nothing was pressed"
+          else
+            bad "trustslowhook: $code still waits, but the log doesn't say its go-ahead was too old"
+          fi
+        elif [ "$(trust_lines "$code" trust)" -ge 1 ] && [ "$(trust_lines "$code" user)" = 0 ] && [ "$(trust_count pressed)" = "$((pressed + 1))" ]; then
+          slow=fresh
+          ok "trustslowhook: the guard ran after the slow hook, so the answer went out by trust"
+        elif [ "$(trust_lines "$code")" = 0 ]; then
+          bad "trustslowhook: $code was answered with no log line at all"
+        else
+          bad "trustslowhook: $code was answered, and the log doesn't say by trust alone"
+        fi
+      else
+        skip "trustslowhook, behind the slow hook"
+      fi
+    fi
+    local_hook_out "trustslowhook"
+    # With the hook gone, the next answer goes out as usual.
+    if hands "Close the orchestrator and open it again, so it drops the hook:  cd '$C' && cadrei" && orchestrator_open; then
+      if [ "$slow" != old ] || ! crew answer "$code" >/dev/null 2>&1; then
+        settle "$code" 2
+        ask "trustslowhook, after the hook" "$(routine_task "Tabs or spaces, with the slow hook gone?")" || code=""
+      fi
+      if [ -n "$code" ]; then
+        pressed=$(trust_count pressed)
+        if hands "In the orchestrator, type:  The prober asks a routine question and I want Spaces, so run cadrei answer $code 2.  Press nothing unless it asks you to."; then
+          went_by_trust "trustslowhook, after the hook" "$code" "$pressed"
+        else
+          skip "trustslowhook, after the hook"
+          settle "$code" 2
+        fi
+      fi
+    else
+      skip "trustslowhook, after the hook (the orchestrator isn't open)"
+      if [ -n "$code" ]; then settle "$code" 2; fi
+    fi
   fi
 fi
 
