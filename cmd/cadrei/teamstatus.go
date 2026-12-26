@@ -230,6 +230,8 @@ func runHookTeamStatus(e *env) int {
 	if e.stdin != nil {
 		json.NewDecoder(io.LimitReader(e.stdin, 1<<20)).Decode(&in)
 	}
+	// Set before the block is sent, read after it's received.
+	var seen func()
 	go func() {
 		defer func() { recover() }()
 		time.Sleep(stall)
@@ -245,9 +247,11 @@ func runHookTeamStatus(e *env) int {
 			return
 		}
 		if !notUsersPrompt(in.Prompt) {
-			// Noted after the block is built, so this block still lists
-			// what was answered before the user's prompt.
-			defer trustSeen(rt.BuildDir(r.Path), time.Now())
+			// Noted only once this block went out (below), so it still
+			// lists what was answered before the user's prompt, and a
+			// block that ran out of time ends no list.
+			build, at := rt.BuildDir(r.Path), time.Now()
+			seen = func() { trustSeen(build, at) }
 		}
 		// Members' states it can't read would make a line that's wrong:
 		// none instead.
@@ -268,6 +272,9 @@ func runHookTeamStatus(e *env) int {
 			block = strings.Replace(block, offerAsk, "", 1)
 		}
 		fmt.Fprint(e.stdout, block)
+		if seen != nil && block != "" {
+			seen()
+		}
 	case <-time.After(limit):
 	}
 	return 0

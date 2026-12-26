@@ -377,7 +377,35 @@ func (sessions) ShellCall(input io.Reader) (runtime.ShellCall, error) {
 	if filepath.IsAbs(in.Transcript) {
 		transcript = in.Transcript
 	}
-	return runtime.ShellCall{Command: *in.Input.Command, Shell: true, Mode: in.Mode, Dir: dir, Transcript: transcript}, nil
+	return runtime.ShellCall{Command: *in.Input.Command, Shell: true, Mode: in.Mode, Dir: dir, Transcript: transcript, Subagent: notMain(raw)}, nil
+}
+
+// agentFields are the fields of a hook's input that say a subagent made
+// the call: Claude Code leaves them out for the main conversation's own.
+var agentFields = []string{"agent_id", "agent_type"}
+
+// notMain reports whether a hook's input says its call isn't the main
+// conversation's own. One of agentFields that is there and holds anything
+// but null or an empty string says so, whatever its shape, and so does a
+// field given twice: in doubt, it's a subagent's.
+func notMain(raw []byte) bool {
+	doc, err := jsonx.Parse(raw)
+	if err != nil || doc.Kind != jsonx.Object {
+		return true
+	}
+	for _, f := range agentFields {
+		if doc.Count(f) > 1 {
+			return true
+		}
+		v := doc.Get(f)
+		if v == nil || v.Kind == jsonx.Scalar && string(v.Raw) == "null" {
+			continue
+		}
+		if s, ok := v.Text(); !ok || s != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // Allow: a PreToolUse answer that lets the call run with no prompt, with

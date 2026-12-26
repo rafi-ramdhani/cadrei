@@ -27,8 +27,11 @@ type trustAnswer struct {
 	// covered: trust is in effect and covers the request, so the answer
 	// is written to the trust log before its key, whoever gave it.
 	covered bool
-	// stamp is the guard's fresh stamp on the request, as first read: the
-	// guard allowed this answer with no prompt, so nobody pressed for it.
+	// stamp is the guard's stamp on the request, as first read, of any
+	// age: the guard allowed an answer with no prompt, so nobody pressed
+	// for this one. An ask takes the stamp off, so only a request with no
+	// stamp at all was answered by the user. A stale stamp never turns
+	// into "the user pressed": it presses nothing and comes off.
 	stamp *session.Stamp
 	id    string // its log line, once written
 }
@@ -40,9 +43,7 @@ var trustStep func(point string)
 func trustOf(rt runtime.Runtime, r *cadreis.Resolved, build string, w *waitingOn, choice string) *trustAnswer {
 	ta := &trustAnswer{rt: rt, crew: r.Path, build: build, w: w, choice: choice}
 	ta.covered = uncovered(w.req) == "" && trust.InEffect(r.Path, trust.RoutineQuestions)
-	if w.req.Trusted.Fresh(time.Now()) {
-		ta.stamp = w.req.Trusted
-	}
+	ta.stamp = w.req.Trusted
 	return ta
 }
 
@@ -73,7 +74,13 @@ func (ta *trustAnswer) recheck(screen string) string {
 		return ""
 	}
 	why, short := "", "a check failed"
-	if ta.stamp.Choice != ta.choice {
+	if !ta.stamp.Fresh(time.Now()) {
+		// Too long ago to go by (a slow hook, a machine that slept, an
+		// allowed call that never ran). Nobody pressed, so nothing is
+		// pressed. The stamp comes off below, so the same command run
+		// again goes to the guard anew, or is the user's own.
+		why, short = "cadrei's go-ahead for it is too old", "its go-ahead was too old"
+	} else if ta.stamp.Choice != ta.choice {
 		why, short = "the guard allowed another choice", "another choice was allowed"
 	} else if why = trustRefusal(ta.rt, ta.crew, ta.w, ta.rt.Sessions().OwnTranscript(ta.crew), "", ta.choice, screen); why != "" && !routineBox(screen, ta.w.req) {
 		short = "the screen changed"
@@ -88,6 +95,14 @@ func (ta *trustAnswer) recheck(screen string) string {
 	return why
 }
 
+// late reports what the mark found on the request under the member's
+// lock, for an answer that began with no stamp: a stamp that showed up
+// since means the guard allowed an answer in the meantime, and this one
+// can't tell whose it is. Nothing is pressed for it.
+func (ta *trustAnswer) late(m *answerMark) bool {
+	return ta != nil && ta.stamp == nil && m.took != nil
+}
+
 // begin runs once the answering mark is on, right before the key. For an
 // answer the guard allowed, the stamp must have been on the request under
 // the member's lock, with this choice. For a covered one, the log line is
@@ -99,6 +114,9 @@ func (ta *trustAnswer) begin(t session.Tmux, m *answerMark) string {
 	}
 	w := ta.w
 	inEffect := trust.InEffect(ta.crew, trust.RoutineQuestions)
+	if ta.late(m) {
+		return "Cadrei's guard allowed an answer to that question while this one was starting, so I didn't press anything. Run the same command again."
+	}
 	if ta.byTrust() {
 		switch {
 		case m.took == nil || m.took.Choice != ta.choice || !m.took.Fresh(time.Now()):

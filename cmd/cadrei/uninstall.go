@@ -137,6 +137,11 @@ func runUninstall(e *env) int {
 		return td.refuseUnlisted(e)
 	}
 	if dry || steps == 0 {
+		// With nothing else to remove, trust still goes: a config folder
+		// that is a link stays, and its files with it.
+		if !dry {
+			trust.Forget()
+		}
 		if then := prog.then(bin); then != "" {
 			e.show("", then)
 		}

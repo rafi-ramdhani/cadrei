@@ -450,9 +450,35 @@ func RequestText(text string, limit int) string {
 // line break, a tab, a control or invisible character, and any space that
 // isn't the plain one (a no-break space reads as one and isn't) each make
 // it not exact.
+//
+// So do the characters that draw as nothing, or change how the one before
+// them draws, without being a control or a format character: a variation
+// selector, the combining grapheme joiner, a blank Hangul filler, the
+// Braille blank, and more than two combining marks in a row (two is what
+// writing systems that stack marks use).
 func ExactText(text string, limit int) bool {
-	odd := strings.ContainsFunc(text, func(r rune) bool { return r != ' ' && (unicode.IsSpace(r) || unicode.Is(unicode.Zs, r)) })
+	marks := 0
+	odd := strings.ContainsFunc(text, func(r rune) bool {
+		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
+			marks++
+		} else {
+			marks = 0
+		}
+		return marks > 2 || r != ' ' && (unicode.IsSpace(r) || unicode.Is(unicode.Zs, r)) || unseen(r)
+	})
 	return RequestText(text, limit) == text && !Altered(text) && !odd && !strings.ContainsAny(text, "\n\r⏎")
+}
+
+// unseen reports whether r draws as nothing, or only changes how the
+// character before it draws, though it's no control or format character.
+func unseen(r rune) bool {
+	switch {
+	case r >= 0xFE00 && r <= 0xFE0F, r >= 0xE0100 && r <= 0xE01EF, r >= 0x180B && r <= 0x180F: // variation selectors
+		return true
+	case r == 0x034F, r == 0x115F, r == 0x1160, r == 0x3164, r == 0xFFA0, r == 0x2800, r == 0x17B4, r == 0x17B5:
+		return true
+	}
+	return false
 }
 
 // State event names.
@@ -563,6 +589,10 @@ type ShellCall struct {
 	// Transcript is the session's transcript, as the input names it, or
 	// "".
 	Transcript string
+	// Subagent: the call isn't the session's main conversation's own. A
+	// subagent made it, or the input marks who made it in a way the
+	// runtime's reader doesn't know. The guard never allows such a call.
+	Subagent bool
 }
 
 // Sent is a message the orchestrator sent, as its notify hook reads it.

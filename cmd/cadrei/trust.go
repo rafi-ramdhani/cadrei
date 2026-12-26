@@ -66,6 +66,9 @@ func runTrust(e *env) int {
 	for _, l := range trustCountLines(r.Path, build, on) {
 		e.note("", l.mark, l.what)
 	}
+	if note := modeNote(e.mode(e.conf(r))); on && note != "" {
+		e.note("", markWarn, note)
+	}
 	if on {
 		e.say("See the answers with %s. Turn it off with %s.", cmd("cadrei trust log"), cmd("cadrei trust off"))
 	} else if why == "" {
@@ -95,7 +98,29 @@ func trustCountLines(crew, build string, on bool) []doctorLine {
 	case missing < 0:
 		out = append(out, doctorLine{mark: markWarn, what: "The trust log holds " + count(-missing, "line") + " that cadrei didn't write."})
 	}
-	return out
+	return append(out, trustUnread(build)...)
+}
+
+// trustUnread says how many lines of the trust log don't read as cadrei's
+// own. The counts show a line removed or added, never one changed: a line
+// written over still counts as a line, so it's said here.
+func trustUnread(build string) []doctorLine {
+	lines, held := trust.ReadLog(build, true)
+	if bad := held - len(lines); bad > 0 {
+		return []doctorLine{{mark: markWarn, what: count(bad, "line") + " in the trust log can't be read: something changed " + itOrThem(bad) + " after cadrei wrote " + itOrThem(bad) + ".",
+			fix: []string{"Look at the log yourself, in " + unbroken(display(trust.LogPath(build))) + "."}}}
+	}
+	return nil
+}
+
+// modeNote says, for a crew whose members start in a mode trust doesn't
+// cover, that nothing is covered for them, or "". It goes by the mode
+// members start in: one switched in its own window is on its own record.
+func modeNote(mode string) string {
+	if trustModes[mode] {
+		return ""
+	}
+	return "Your members run in " + printable(mode) + " mode, so nothing is covered for them yet: trust covers a member in default or accept-edits mode only."
 }
 
 func wasWere(n int) string {
@@ -202,6 +227,11 @@ func runTrustOn(e *env) int {
 	e.bullet("A question with several picks, with a preview, or with text that looks like a password or a key.")
 	e.say("")
 	e.screen("A routine answer is a go-ahead for that one step. It's never your own yes.")
+	e.screen("Your orchestrator reads these questions in your place, and you see its answers afterwards, in the log. A member that was misled can mark a question routine that isn't.")
+	if note := modeNote(e.mode(e.conf(r))); note != "" {
+		e.say("")
+		e.note("  ", markWarn, note)
+	}
 	e.screen("Cadrei writes down every one: " + cmd("cadrei trust log") + ". It stays on, on this machine, until you run " + cmd("cadrei trust off") + ".")
 	e.say("")
 	write("  Type on to turn it on, or anything else to leave it off: ")
@@ -434,6 +464,7 @@ func trustDoctor(crew, build string) []doctorLine {
 				fix: []string{"Look at " + cmd("cadrei trust log --all") + "."}})
 		}
 	}
+	out = append(out, trustUnread(build)...)
 	if trustConf(crew) {
 		out = append(out, doctorLine{mark: markWarn, what: "A TRUST line in cadrei.conf does nothing.",
 			fix: []string{"Trust is kept on this machine only. Turn it on with " + cmd("cadrei trust on") + " in your own terminal, and take the line out."}})
@@ -478,7 +509,9 @@ func trustBlock(crew, build string) string {
 	if raw, err := fsx.ReadOwn(trustSeenPath(build), 256); err == nil {
 		since, _ = time.Parse(time.RFC3339Nano, strings.TrimSpace(string(raw)))
 	}
-	lines, _ := trust.ReadLog(build, false)
+	// Both files: a log that moved aside since the user's last own prompt
+	// still holds answers they haven't been told.
+	lines, _ := trust.ReadLog(build, true)
 	var mine []trust.Line
 	for _, l := range lines {
 		if l.By == trust.ByTrust && l.T.After(since.Add(-time.Second)) {
@@ -488,11 +521,14 @@ func trustBlock(crew, build string) string {
 	if len(mine) == 0 {
 		return ""
 	}
-	if len(mine) > trustListed {
-		mine = mine[len(mine)-trustListed:]
-	}
 	var b strings.Builder
 	b.WriteString("Answered under trust since the user's last own message (from cadrei's log; tell the user each one, word for word, as \"I answered\", never as theirs):\n")
+	// Never cut without a word: the user is told how many more there are,
+	// and where all of them can be read.
+	if earlier := len(mine) - trustListed; earlier > 0 {
+		mine = mine[earlier:]
+		b.WriteString("- " + count(earlier, "earlier answer") + " under trust " + isAre(earlier) + " not listed here. Tell the user how many, and that cadrei trust log --all shows every one.\n")
+	}
 	for _, l := range mine {
 		label := ""
 		if l.Pick >= 1 && l.Pick <= len(l.Options) {

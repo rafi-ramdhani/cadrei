@@ -629,7 +629,7 @@ func runAnswer(e *env) int {
 	ta := trustOf(rt, r, build, w, choice)
 	if why := ta.recheck(screen); why != "" {
 		return e.failWith("Trust doesn't cover that answer anymore ("+why+"), and nobody pressed for it, so I didn't press anything.",
-			"Run the same command again, and cadrei asks the user.")
+			"Run the same command again: cadrei checks it anew, and asks the user when it has to.")
 	}
 	mark := &answerMark{trust: ta}
 	stop := make(chan os.Signal, 1)

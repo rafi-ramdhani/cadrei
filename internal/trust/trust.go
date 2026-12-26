@@ -86,6 +86,17 @@ var HomeOK = func() bool {
 	return err == nil && home != "" && os.Getenv("HOME") != "" && paths.Real(os.Getenv("HOME")) == paths.Real(home)
 }
 
+// homeDoubt says why HomeOK said no: HOME isn't the account's home, or
+// cadrei can't learn the account's home at all (on a system whose
+// accounts aren't in its account file, with a build that can only read
+// that file).
+func homeDoubt() string {
+	if _, err := accountHome(); err != nil {
+		return "cadrei can't learn your account's home folder on this system, so it can't tell that HOME is yours"
+	}
+	return "HOME isn't your account's home folder"
+}
+
 // linked reports whether path is there and isn't a plain folder or file
 // of its kind: a link, most of all.
 func linked(path string, dir bool) bool {
@@ -154,7 +165,7 @@ func Status(crew string) (e Entry, on bool, why string) {
 		return Entry{}, false, ""
 	}
 	if !HomeOK() {
-		return Entry{}, false, "HOME isn't your account's home folder"
+		return Entry{}, false, homeDoubt()
 	}
 	f, gone, err := readEntries()
 	switch {
@@ -252,7 +263,7 @@ func changeEntries(change func(f *entryFile)) error {
 // kept is false when the counts started again at zero.
 func TurnOn(crew, version string, now time.Time) (kept bool, err error) {
 	if !HomeOK() {
-		return false, errors.New("HOME isn't your account's home folder")
+		return false, errors.New(homeDoubt())
 	}
 	machine, err := Machine()
 	if err != nil {

@@ -263,11 +263,14 @@ func (sessions) Sent(input io.Reader) (runtime.Sent, bool) {
 func (sessions) SentContext(text string) []byte { return []byte(text + "\n") }
 
 func (sessions) ShellCall(input io.Reader) (runtime.ShellCall, error) {
-	var in struct{ Command, Mode, Transcript string }
+	var in struct {
+		Command, Mode, Transcript string
+		Subagent                  bool
+	}
 	if err := json.NewDecoder(input).Decode(&in); err != nil {
 		return runtime.ShellCall{}, err
 	}
-	return runtime.ShellCall{Command: in.Command, Shell: true, Mode: in.Mode, Transcript: in.Transcript}, nil
+	return runtime.ShellCall{Command: in.Command, Shell: true, Mode: in.Mode, Transcript: in.Transcript, Subagent: in.Subagent}, nil
 }
 
 func (sessions) SessionSettings(string) (string, bool) { return "", false }

@@ -110,6 +110,11 @@ func runHookGuard(e *env) int {
 	if w == nil {
 		return guardRefuses(e, nothingWaiting(code, plain))
 	}
+	// A stamp an earlier allow left on this code is for a call that's
+	// over or never ran. Whatever the guard says now, refusal, ask or a
+	// new allow, the old one comes off first.
+	clearStamp(rt.BuildDir(crew.Path), w)
+	w.req.Trusted = nil
 	if why := checkChoice(w, code, choice, plain); why != "" {
 		return guardRefuses(e, why)
 	}
@@ -131,9 +136,8 @@ func runHookGuard(e *env) int {
 		e.stdout.Write(rt.Sessions().Allow(allowReason(w, choice)))
 		return 0
 	}
-	// The user's press answers this one: a stamp left on its code by an
-	// allow whose call never ran must not label it.
-	clearStamp(rt.BuildDir(crew.Path), w)
+	// The user's press answers this one, and the request holds no stamp:
+	// any left by an earlier allow came off above.
 	e.stdout.Write(rt.Sessions().Ask(askReason(w, choice)))
 	return 0
 }

@@ -51,9 +51,17 @@ func TestAnExactQuestion(t *testing.T) {
 		"a no-break space":         strings.Replace(exactAsk, `Go on`, `Go\u00a0on`, 1),
 		"the line-break mark":      strings.Replace(exactAsk, `Go on`, `Go ⏎ on`, 1),
 		"seven options":            strings.Replace(exactAsk, `{"label":"No","description":"Go on without them"}`, `{"label":"a"},{"label":"b"},{"label":"c"},{"label":"d"},{"label":"e"},{"label":"f"}`, 1),
-		"not an object":            `[]`,
-		"not JSON":                 `{"questions":`,
-		"two values":               exactAsk + exactAsk,
+		// Characters that draw as nothing, though they're no control or
+		// format character (the review's L2).
+		"a variation selector":        strings.Replace(exactAsk, `Go on`, `Go\ufe0f on`, 1),
+		"another variation selector":  strings.Replace(exactAsk, `Go on`, `Go\ufe00 on`, 1),
+		"a combining grapheme joiner": strings.Replace(exactAsk, `Go on`, `Go\u034f on`, 1),
+		"a Hangul filler":             strings.Replace(exactAsk, `Go on`, `Go\u3164on`, 1),
+		"a Braille blank":             strings.Replace(exactAsk, `Go on`, `Go\u2800on`, 1),
+		"a run of combining marks":    strings.Replace(exactAsk, `Go on`, `Go\u0301\u0302\u0303 on`, 1),
+		"not an object":               `[]`,
+		"not JSON":                    `{"questions":`,
+		"two values":                  exactAsk + exactAsk,
 	} {
 		if in == exactAsk {
 			t.Fatalf("%s: the input didn't change", name)
@@ -70,6 +78,7 @@ func TestAnExactQuestion(t *testing.T) {
 		"no description":                             strings.Replace(exactAsk, `,"description":"Go on without them"`, ``, 1),
 		"no multiSelect":                             strings.Replace(exactAsk, `,"multiSelect":false`, ``, 1),
 		"letters with marks":                         strings.Replace(exactAsk, `Go on`, `Allez-y, déjà`, 1),
+		"two stacked marks":                          strings.Replace(exactAsk, `Go on`, `Go\u0301\u0302 on`, 1),
 		"spaces around the JSON":                     " " + exactAsk + "\n",
 		"six options":                                strings.Replace(exactAsk, `{"label":"No","description":"Go on without them"}`, `{"label":"a"},{"label":"b"},{"label":"c"},{"label":"d"},{"label":"e"}`, 1),
 		"another header (exact, though not routine)": strings.Replace(exactAsk, `"header":"Routine"`, `"header":"Upload"`, 1),

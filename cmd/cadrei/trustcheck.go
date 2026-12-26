@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rafi-ramdhani/cadrei/internal/backup"
 	"github.com/rafi-ramdhani/cadrei/internal/cadreis"
@@ -99,6 +100,13 @@ const (
 	extraChat     = "Chat about this"
 	headerBox     = "☐"
 	trustMaxBelow = 1 // rule lines that may sit under the foot
+	// optionColumn is where an option's number is drawn: after the
+	// pointer, or the two spaces in its place.
+	optionColumn = 2
+	// wrapsFrom is the shortest label that may wrap onto a second line:
+	// none shorter does in a window of 80 columns or more, the narrowest
+	// cadrei starts a member in.
+	wrapsFrom = 60
 )
 
 // footRule is the one line a recorded screen shows under a question's
@@ -142,7 +150,9 @@ func routineBox(screen string, req *session.Request) bool {
 			break
 		}
 	}
-	if foot < 0 || strings.TrimSpace(lines[foot]) != questionFoot {
+	// The foot starts where Claude Code draws it, at the left edge: a copy
+	// of the box printed as a reply's text is indented.
+	if foot < 0 || strings.TrimRight(lines[foot], " ") != questionFoot {
 		return false
 	}
 	rules := 0
@@ -166,6 +176,15 @@ func routineBox(screen string, req *session.Request) bool {
 		// The label, then its description, on the option's own line and
 		// the lines under it, however the window wrapped them.
 		o := opts[i]
+		if o.digit != optionColumn {
+			return false
+		}
+		// A label short enough to fit any window cadrei starts is on its
+		// own line, exactly, so where the label ends and its description
+		// starts is the record's. Only a long one may wrap.
+		if utf8.RuneCountInString(label) < wrapsFrom && o.label != label {
+			return false
+		}
 		if o.label == "" || !strings.HasPrefix(tight(label), tight(o.label)) {
 			return false
 		}
@@ -174,7 +193,7 @@ func routineBox(screen string, req *session.Request) bool {
 		}
 	}
 	for i, want := range []string{extraType, extraChat} {
-		if o := opts[len(req.Options)+i]; o.label != want || len(o.under) > 0 {
+		if o := opts[len(req.Options)+i]; o.label != want || len(o.under) > 0 || o.digit != optionColumn {
 			return false
 		}
 	}
@@ -182,11 +201,17 @@ func routineBox(screen string, req *session.Request) bool {
 	var text []string
 	for _, l := range box {
 		if strings.TrimSpace(l) != "" {
-			text = append(text, strings.TrimSpace(l))
+			text = append(text, strings.TrimRight(l, " "))
 		}
 	}
-	if len(text) < 2 || text[0] != headerBox+" "+req.Header {
+	// The header sits one column in, and the question at the left edge.
+	if len(text) < 2 || text[0] != " "+headerBox+" "+req.Header {
 		return false
+	}
+	for _, l := range text[1:] {
+		if strings.HasPrefix(l, " ") {
+			return false
+		}
 	}
 	return tight(strings.Join(text[1:], "")) == tight(req.Question)
 }
@@ -284,7 +309,10 @@ func clearStamp(build string, w *waitingOn) {
 // has passed and every check for trust has too, and once its stamp is on.
 // Anything else is false, and the guard asks.
 func guardAllows(rt runtime.Runtime, r *cadreis.Resolved, call runtime.ShellCall, w *waitingOn, program, choice, screen string) bool {
-	if r == nil || trustRefusal(rt, r.Path, w, call.Transcript, program, choice, screen) != "" {
+	// Only the orchestrator's own call: a subagent of its doesn't carry
+	// the skill's rules for answering, and is the part most exposed to
+	// what it reads. Its call gets the ask.
+	if r == nil || call.Subagent || trustRefusal(rt, r.Path, w, call.Transcript, program, choice, screen) != "" {
 		return false
 	}
 	return stampAnswer(rt.BuildDir(r.Path), w, choice, time.Now())
