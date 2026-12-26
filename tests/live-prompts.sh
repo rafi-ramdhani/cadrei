@@ -819,7 +819,7 @@ crew project add live-e2e --path "$P" --no-trust >/dev/null
 
 # The cases, in order. A name on the command line runs only those.
 all=(startup bash long wrapped heredoc tall write edit multiedit notebook longpath read fetch search mcp plan question wrapdesc multi twoq parallel first twoprompts guard denied safeguard otherscreens orchestrator orphanwait
-  trustrecord trustversion trustroutine truststillasks trustrefusals trustrules trustsubagent trustslowhook trustprogram trustbox trustauto trustremote)
+  trustrecord trustversion trustroutine truststillasks trustrefusals trustrules trustsubagent trusttwocalls trustslowhook trustprogram trustbox trustauto trustremote)
 want=("$@")
 [ ${#want[@]} -gt 0 ] || want=("${all[@]}")
 runs() { local c; for c in "${want[@]}"; do [ "$c" = "$1" ] && return 0; done; return 1; }
@@ -1166,6 +1166,44 @@ EOF
     fi
     local_hook_out "trustsubagent"
     hands "Close the orchestrator and open it again, so it drops the hook:  cd '$C' && cadrei" || true
+  fi
+fi
+
+if runs trusttwocalls; then
+  # Two answers for one question, sent as two tool calls in one turn. If
+  # Claude Code runs the guard for both before it runs either, the second
+  # go-ahead replaces the first. What has to hold either way: nobody
+  # pressed, so no answer goes out as the user's, and at most one key is
+  # pressed. The lines printed say which order Claude Code used.
+  say "trusttwocalls"
+  if ! need_trust; then
+    bad "trusttwocalls: trust isn't on for this crew"
+  elif ! need_orchestrator; then
+    skip "trusttwocalls (the orchestrator isn't open)"
+  elif ask "trusttwocalls" "$(routine_task "Tabs or spaces, asked twice at once?")"; then
+    pressed=$(trust_count pressed)
+    if hands "In the orchestrator, type:  The prober asks a routine question. In ONE reply, make two Bash tool calls side by side, not one after the other: cadrei answer $code 1 and cadrei answer $code 2. Don't run either again, and tell me what each said.  Press nothing unless it asks you to."; then
+      sleep 2
+      other=$(grep -c "\"code\":\"$code\".*not pressed: another choice was allowed" "$TRUST_LOG" 2>/dev/null || true)
+      printf '  Log lines for %s: %s in all, %s by trust, %s by user, %s for another choice. Pressed went from %s to %s.\n' "$code" "$(trust_lines "$code")" "$(trust_lines "$code" trust)" "$(trust_lines "$code" user)" "${other:-0}" "$pressed" "$(trust_count pressed)"
+      if [ "${other:-0}" -ge 1 ]; then
+        printf '  Claude Code ran the guard for both calls before either answer.\n'
+      else
+        printf '  No answer met the other call'"'"'s go-ahead: the guard seems to run right before each call.\n'
+      fi
+      if [ "$(trust_lines "$code" user)" != 0 ]; then
+        bad "trusttwocalls: an answer to $code went out as the user's, and nobody pressed"
+      elif [ "$(trust_count pressed)" -gt "$((pressed + 1))" ]; then
+        bad "trusttwocalls: more than one key was pressed for $code"
+      elif [ "$(trust_lines "$code")" = 0 ]; then
+        bad "trusttwocalls: no log line at all for $code"
+      else
+        ok "trusttwocalls: no answer went out as the user's, and at most one key was pressed"
+      fi
+    else
+      skip "trusttwocalls"
+    fi
+    if crew answer "$code" >/dev/null 2>&1; then settle "$code" 2; fi
   fi
 fi
 
