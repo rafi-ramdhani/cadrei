@@ -643,10 +643,11 @@ func TestTheBoxIsWhereAndWhatTheRecordSays(t *testing.T) {
 	}
 }
 
-// L8, L9: what the user is told as they turn it on. With members that
-// start in a mode trust doesn't cover, it says nothing is covered for
-// them yet, there and in cadrei trust. And it says what is left: the
-// orchestrator reads the questions in their place.
+// L8, L9: what the user is told as they turn it on. It says what is left:
+// the orchestrator reads the questions in their place, and for a member
+// in auto mode a yes may help an action through. With members that start
+// in a mode trust doesn't cover, it says nothing is covered for them,
+// there and in cadrei trust.
 func TestTurningItOnSaysWhatItWontDo(t *testing.T) {
 	home := sandbox(t)
 	must(t, "init", "work")
@@ -659,21 +660,32 @@ func TestTurningItOnSaysWhatItWontDo(t *testing.T) {
 		return func() (string, error) { return "on\n", nil }, func(string) {}, func() {}, true
 	}
 	left := "Your orchestrator reads these questions in your place, and you see its answers afterwards, in the log."
-	auto := "Your members run in auto mode, so nothing is covered for them yet: trust covers a member in default or accept-edits mode only."
-	out := flat(must(t, "trust", "on"))
-	if !strings.Contains(out, left) || strings.Contains(out, "nothing is covered for them yet") {
-		t.Errorf("members in default mode:\n%s", out)
-	}
-	if out := flat(must(t, "trust")); strings.Contains(out, "nothing is covered for them yet") {
-		t.Errorf("cadrei trust, members in default mode:\n%s", out)
-	}
-	trust.TurnOff(c)
+	// The risk the user takes on for a member in auto mode, said before
+	// the typed word.
+	risk := "For a member in auto mode there's one more risk. If a misled member asks a routine question and your orchestrator answers yes, that yes may help one action through that the member's auto mode would have stopped. You'd see it in the log afterwards, not before."
+	none := "so nothing is covered for them: trust covers a member in default, accept-edits or auto mode only."
 	conf, _ := os.ReadFile(c + "/cadrei.conf")
-	os.WriteFile(c+"/cadrei.conf", []byte(string(conf)+"\nPERMISSION_MODE=auto\n"), 0o644)
-	if out := flat(must(t, "trust", "on")); !strings.Contains(out, auto) || !strings.Contains(out, left) {
-		t.Errorf("members in auto mode:\n%s", out)
+	for _, mode := range []string{"", "auto"} {
+		if mode != "" {
+			os.WriteFile(c+"/cadrei.conf", []byte(string(conf)+"\nPERMISSION_MODE="+mode+"\n"), 0o644)
+		}
+		out := flat(must(t, "trust", "on"))
+		if !strings.Contains(out, left) || !strings.Contains(out, risk) || strings.Contains(out, "nothing is covered") ||
+			!strings.Contains(out, "from a member in default, accept-edits or auto mode.") {
+			t.Errorf("members in mode %q:\n%s", mode, out)
+		}
+		if out := flat(must(t, "trust")); strings.Contains(out, "nothing is covered") {
+			t.Errorf("cadrei trust, members in mode %q:\n%s", mode, out)
+		}
+		trust.TurnOff(c)
 	}
-	if out := flat(must(t, "trust")); !strings.Contains(out, auto) {
-		t.Errorf("cadrei trust, members in auto mode:\n%s", out)
+	// A mode trust never covers.
+	os.WriteFile(c+"/cadrei.conf", []byte(string(conf)+"\nPERMISSION_MODE=bypassPermissions\n"), 0o644)
+	bypass := "Your members run in bypassPermissions mode, " + none
+	if out := flat(must(t, "trust", "on")); !strings.Contains(out, bypass) || !strings.Contains(out, left) {
+		t.Errorf("members bypassing permissions:\n%s", out)
+	}
+	if out := flat(must(t, "trust")); !strings.Contains(out, bypass) {
+		t.Errorf("cadrei trust, members bypassing permissions:\n%s", out)
 	}
 }

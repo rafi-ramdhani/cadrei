@@ -237,7 +237,6 @@ func TestWhatTrustNeverCovers(t *testing.T) {
 		{"an invisible character in a label", swap(`"label":"Yes"`, `"label":"Yes\u200b"`), notWhole},
 		{"a token-shaped string", swap(`Do not upload resume.pdf`, `Use `+token), "it holds what looks like a credential"},
 		{"an option that reads like one the runtime adds", swap(`"label":"No"`, `"label":"Chat about this"`), "an option reads like one the runtime adds"},
-		{"a member in auto mode", swap(`"permission_mode":"default"`, `"permission_mode":"auto"`), badMode},
 		{"a member bypassing permissions", swap(`"permission_mode":"default"`, `"permission_mode":"bypassPermissions"`), badMode},
 		{"a member in dontAsk mode", swap(`"permission_mode":"default"`, `"permission_mode":"dontAsk"`), badMode},
 		{"a member in plan mode", swap(`"permission_mode":"default"`, `"permission_mode":"plan"`), badMode},
@@ -293,9 +292,10 @@ func TestWhatTrustNeverCovers(t *testing.T) {
 	}
 }
 
-// C11: the list of members' modes is one constant, and auto isn't in it
-// yet. With auto in the list, a member in auto mode is covered, and every
-// other mode outside the list still isn't.
+// C11: the list of members' modes is one constant, and auto is in it, by
+// the user's decision. With auto in the list a member in auto mode is
+// covered, without it that member isn't, and every other mode outside the
+// list never is, either way.
 func TestTheMembersModeBothWays(t *testing.T) {
 	_, c, transcript := trustHome(t)
 	must(t, "up", "dev/engineer")
@@ -308,19 +308,20 @@ func TestTheMembersModeBothWays(t *testing.T) {
 		_, out, _ := guardTrust(t, c, "default", "cadrei answer "+req.Code+" 1", transcript)
 		return allowed(out)
 	}
-	if trustModes["auto"] {
-		t.Fatal("auto is in the list: that's the user's decision to make")
+	// The shipped list, exactly.
+	if len(trustModes) != 3 || !trustModes["default"] || !trustModes["acceptEdits"] || !trustModes["auto"] {
+		t.Fatalf("the list: %v", trustModes)
 	}
+	for mode, want := range map[string]bool{"default": true, "acceptEdits": true, "auto": true, "bypassPermissions": false, "dontAsk": false, "plan": false, "yolo": false, "": false, "Auto": false, "auto ": false} {
+		if got := guard(mode); got != want {
+			t.Errorf("with auto in the list, %s: allowed %v", mode, got)
+		}
+	}
+	delete(trustModes, "auto")
+	t.Cleanup(func() { trustModes["auto"] = true })
 	for mode, want := range map[string]bool{"default": true, "acceptEdits": true, "auto": false, "bypassPermissions": false, "dontAsk": false, "plan": false, "yolo": false} {
 		if got := guard(mode); got != want {
 			t.Errorf("without auto in the list, %s: allowed %v", mode, got)
-		}
-	}
-	trustModes["auto"] = true
-	t.Cleanup(func() { delete(trustModes, "auto") })
-	for mode, want := range map[string]bool{"default": true, "acceptEdits": true, "auto": true, "bypassPermissions": false, "dontAsk": false, "plan": false, "yolo": false} {
-		if got := guard(mode); got != want {
-			t.Errorf("with auto in the list, %s: allowed %v", mode, got)
 		}
 	}
 }

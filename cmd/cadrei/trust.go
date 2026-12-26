@@ -120,7 +120,7 @@ func modeNote(mode string) string {
 	if trustModes[mode] {
 		return ""
 	}
-	return "Your members run in " + printable(mode) + " mode, so nothing is covered for them yet: trust covers a member in default or accept-edits mode only."
+	return "Your members run in " + printable(mode) + " mode, so nothing is covered for them: trust covers a member in default, accept-edits or auto mode only."
 }
 
 func wasWere(n int) string {
@@ -219,7 +219,7 @@ func runTrustOn(e *env) int {
 	e.say("")
 	e.screen(bold("What it covers"))
 	e.bullet("A question a member marked routine: a pick between ways to do its task, or a go-ahead for a step its task names and that can be undone.")
-	e.bullet("Only one question with one pick, short enough for cadrei to show whole, from a member in default or accept-edits mode.")
+	e.bullet("Only one question with one pick, short enough for cadrei to show whole, from a member in default, accept-edits or auto mode.")
 	e.say("")
 	e.screen(bold("What it never covers"))
 	e.bullet("A permission prompt, a plan approval, a start-up screen, a guard stop, or anything that isn't a question.")
@@ -228,6 +228,7 @@ func runTrustOn(e *env) int {
 	e.say("")
 	e.screen("A routine answer is a go-ahead for that one step. It's never your own yes.")
 	e.screen("Your orchestrator reads these questions in your place, and you see its answers afterwards, in the log. A member that was misled can mark a question routine that isn't.")
+	e.screen("For a member in auto mode there's one more risk. If a misled member asks a routine question and your orchestrator answers yes, that yes may help one action through that the member's auto mode would have stopped. You'd see it in the log afterwards, not before.")
 	if note := modeNote(e.mode(e.conf(r))); note != "" {
 		e.say("")
 		e.note("  ", markWarn, note)

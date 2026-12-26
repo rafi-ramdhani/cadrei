@@ -36,11 +36,12 @@ const routineHeader = "Routine"
 // from, by the mode the hook recorded with the question. bypassPermissions,
 // dontAsk, plan, no recorded mode and one cadrei doesn't know never are.
 //
-// auto isn't in the list. Whether a yes to a question counts with a
-// member's auto mode classifier, and can help one blocked action through,
-// isn't known, so whether trust covers members in auto mode is the user's
-// decision. Putting "auto" in this list is the whole change.
-var trustModes = setOf("default", "acceptEdits")
+// auto is in the list by the user's decision. A yes to a question may
+// count with a member's auto mode classifier and help one action it would
+// have stopped go through. How much isn't measured on a live member yet.
+// cadrei trust on says so before the typed word. Taking "auto" out of
+// this list is the whole change back.
+var trustModes = setOf("default", "acceptEdits", "auto")
 
 // trustMark starts cadrei's note for a request trust covers, before any
 // of the member's own text. The same words later in a note are the
