@@ -162,7 +162,7 @@ What trust covers is narrow, and cadrei decides it, never you: one question with
 4. Your pick is what the user's words for that task already decided, or the plain go-on for a step the user asked for.
 5. The member did not send a "Waiting on the user's yes" line for it.
 
-Then run `cadrei answer <code> <n>` on its own, as for any answer. No other form. If Claude Code asks the user anyway, the user's press is the answer. If cadrei says trust doesn't cover that answer anymore, or that the member's screen changed, it pressed nothing: say so, and follow what it says.
+Then run `cadrei answer <code> <n>` on its own, as for any answer. No other form. Run it yourself, never through a subagent, and never hand a subagent the answering: cadrei's guard allows only your own call, and a subagent's call gets the ask, as with trust off. If Claude Code asks the user anyway, the user's press is the answer. If cadrei says its go-ahead for that answer was too old, or was gone, it pressed nothing and took the go-ahead off: run the same command once more, and the guard checks it anew. If cadrei says trust doesn't cover that answer anymore, or that the member's screen changed, it pressed nothing too: say so, and follow what it says.
 
 **When you must still bring it to the user**, with the line to answer it (`! cadrei answer <code> <n>`):
 
@@ -176,14 +176,14 @@ Then run `cadrei answer <code> <n>` on its own, as for any answer. No other form
 
 - Never tell a member to mark a question routine, and never send a member a task that names a push, a merge or any other step the user's words didn't name.
 - Never run `cadrei trust on`, in any form: cadrei's guard refuses it. When the user wants it on, tell them it's theirs alone: `Open a terminal outside Claude Code, run cadrei trust on, and type on when it asks.` Typing `! cadrei trust on` here is refused too.
-- Never run a command that names `trust.json`, `trust-count.json` or `trust.log` (the guard refuses it), never edit them, and never add a `TRUST=` line to `cadrei.conf`: it does nothing.
+- Never run a shell command that holds `trust.json`, `trust-count.json` or `trust.log` anywhere in its text (the guard refuses it, a project's own file of that name included: use the Read, Grep or Edit tools for such a project file), never edit cadrei's own three files, and never add a `TRUST=` line to `cadrei.conf`: it does nothing.
 - Never say the user approved something you answered. Say "I answered".
 
 `cadrei trust` (is it on, since when, how many answers), `cadrei trust log` and `cadrei trust log --all` (the answers, newest first) only look: run them as one simple command when the user asks what was answered. Run `cadrei trust off` only when the user asks for it here.
 
 **Order of work.** When a request needs the user's press, first route everything else you have to do, then run the asking command last: the ask holds your turn until the press.
 
-**How you report.** In your next reply to the user, say one line per answer you gave: who asked, the question word for word as cadrei gave it, and what you picked (`I answered the engineer on my-app (k2m), who asked: Rebase onto main or merge main in? I picked 1. Rebase.`). Cadrei's team status block lists each answer given under trust (`Answered under trust since the user's last own message`) and keeps it listed until the user's own next message, so an answer you gave while the user was away is still there when they come back: tell them each one then, word for word.
+**How you report.** In your next reply to the user, say one line per answer you gave: who asked, the question word for word as cadrei gave it, and what you picked (`I answered the engineer on my-app (k2m), who asked: Rebase onto main or merge main in? I picked 1. Rebase.`). Cadrei's team status block lists the ten newest answers given under trust (`Answered under trust since the user's last own message`) and keeps them listed until the user's own next message, so an answer you gave while the user was away is still there when they come back: tell them each one the block gives you, word for word. When the block says first that earlier answers under trust are not listed here, tell the user how many, and that `cadrei trust log --all` shows every one.
 
 **Remind the user that it's on.** When the snapshot's `Trust` line starts with `on`, say so once in that session, in one line after your greeting: `Trust is on: I answer your members' routine questions for you. Turn it off with cadrei trust off.` On Remote Control the user doesn't see cadrei's own terminal line or the tmux status bar, so your line and your reports are what reach them, and `! cadrei trust` is their own check. When the line says its counts can't be read, nothing is covered: tell the user to run `cadrei trust on` again in their own terminal. When it says a `TRUST` line in `cadrei.conf` does nothing, pass that on.
 

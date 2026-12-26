@@ -291,7 +291,7 @@ cadrei trust off
 
 ### `cadrei trust log [--all]`
 
-Shows the answers to routine questions while trust was on, newest first: when, which member, the request's code, who answered (`your orchestrator` or `you`), the question and every option with `>` on the pick, and how it ended. It shows the 20 newest. It also says how many older lines were dropped when the log got too big, and warns when lines are missing that cadrei didn't drop itself.
+Shows the answers to routine questions while trust was on, newest first: when, which member, the request's code, who answered (`your orchestrator` or `you`), the question and every option with `>` on the pick, and how it ended. It shows the 20 newest. It also says how many older lines were dropped when the log got too big, and warns when lines are missing that cadrei didn't drop itself, or when a line was changed so it can't be read anymore.
 
 | Option | What it does |
 |---|---|
