@@ -96,7 +96,7 @@ func TestOldNamesPointToTheNewWay(t *testing.T) {
 		{[]string{"add", "team", "ops"}, "Ask your orchestrator"},
 		{[]string{"add", "persona", "ops/sre"}, "Ask your orchestrator"},
 		{[]string{"version"}, "Use cadrei --version"},
-		{[]string{"trust", "app"}, "Use cadrei project trust"},
+		{[]string{"trust", "app"}, "To trust a project's folder, that's cadrei project trust."},
 		{[]string{"update", "--check"}, "brew upgrade cadrei"},
 	} {
 		code, out, errOut := call(tc.args...)

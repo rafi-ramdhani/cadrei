@@ -43,7 +43,6 @@ var oldNames = []oldName{
 	{"add team", "Ask your orchestrator to add the team"},
 	{"add persona", "Ask your orchestrator to add the team member"},
 	{"version", "Use " + cmd("cadrei --version")},
-	{"trust", "Use " + cmd("cadrei project trust")},
 	{"update", "Update cadrei with " + cmd("brew upgrade cadrei") + ", or by running install.sh again"},
 }
 
@@ -92,6 +91,11 @@ func init() {
 		{name: "allow", usage: "[list]", summary: "the grants every member gets", group: "Permissions", run: runAllowList},
 		{name: "allow add", usage: "[--once] <rule> | [--once] --auto \"<text>\"", summary: "grant a rule or a plain-English allowance to members", group: "Permissions", run: runAllowAdd},
 		{name: "allow remove", usage: "<rule|number|--once>", summary: "remove a grant, or every one-time grant", group: "Permissions", run: runAllowRemove},
+
+		{name: "trust", summary: "whether your orchestrator answers your members' routine questions for you", group: "Permissions", run: runTrust},
+		{name: "trust on", summary: "let your orchestrator answer routine questions for you (only you, in your own terminal)", group: "Permissions", run: runTrustOn},
+		{name: "trust off", summary: "answer every question yourself again", group: "Permissions", run: runTrustOff},
+		{name: "trust log", usage: "[--all]", summary: "the routine questions answered while trust was on", group: "Permissions", run: runTrustLog},
 
 		{name: "hook", usage: "[on|off|skip]", summary: "the every-chat hook: every new chat opens as your orchestrator", group: "Setup", run: runHook},
 		{name: "tmux", usage: "[on|off] [--here]", summary: "where your orchestrator opens: in tmux, or in this terminal", group: "Setup", run: runTmuxSetting},

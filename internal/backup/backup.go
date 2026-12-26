@@ -202,6 +202,10 @@ func contentWhy(data []byte) string {
 	return ""
 }
 
+// LooksSecret reports whether text holds what the push check would stop
+// in a file's content: a token, a private key, a password in a URL.
+func LooksSecret(text []byte) bool { return contentWhy(text) != "" }
+
 // Update is one ref a push updates, as git gives it on the hook's stdin.
 type Update struct{ LocalRef, LocalSHA, RemoteRef, RemoteSHA string }
 

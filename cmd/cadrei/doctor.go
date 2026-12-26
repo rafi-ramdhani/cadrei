@@ -114,7 +114,7 @@ func runDoctor(e *env) int {
 	if r, err := cadreis.Resolve(wdOrHome(), nil); err == nil {
 		section("What "+printable(r.Name)+" needs ("+keyNeeds+" in cadrei.conf)", crewNeeds(rt, r.Path))
 		section("Chrome", chromeNeed(rt, r.Path))
-		section("Prompts", promptLines(rt.BuildDir(r.Path)))
+		section("Prompts", append(promptLines(rt.BuildDir(r.Path)), trustDoctor(r.Path, rt.BuildDir(r.Path))...))
 	} else {
 		section("Your crew", []doctorLine{{mark: markWarn, note: true, what: "No crew to check from this folder, so only this machine was checked."}})
 	}

@@ -55,7 +55,9 @@ var cadreiDeny = []string{"Edit(//**/.cadrei/config/**)", "Edit(//**/.cadrei/fra
 // through the Bash tool, and one run from a member's shell could forge
 // its record), and cadrei's own files.
 var FixedDeny = append(append(append([]string{}, Protect...), "Bash(cadrei use:*)", "Bash(cadrei cadreis:*)", "Bash(cadrei init:*)", "Bash(cadrei new:*)",
-	"Bash(cadrei uninstall:*)", "Bash(cadrei restore:*)", "Bash(cadrei hook:*)"), cadreiDeny...)
+	"Bash(cadrei uninstall:*)", "Bash(cadrei restore:*)", "Bash(cadrei hook:*)",
+	// cadrei trust is the user's standing approval: only theirs to change.
+	"Bash(cadrei trust:*)"), cadreiDeny...)
 
 // FixedSoft is the autoMode.soft_deny entry a file must hold. Frozen, as
 // Protect is: change CadreiSoft, which only the build copy holds, instead.

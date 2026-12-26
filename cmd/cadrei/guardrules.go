@@ -19,14 +19,16 @@ import (
 	"github.com/rafi-ramdhani/cadrei/internal/paths"
 	"github.com/rafi-ramdhani/cadrei/internal/runtime"
 	"github.com/rafi-ramdhani/cadrei/internal/session"
+	"github.com/rafi-ramdhani/cadrei/internal/trust"
 )
 
 // runHookGuard is cadrei hook guard: a member's runtime, and the
 // orchestrator cadrei opens, run it before each shell command. A command
 // it refuses doesn't run (exit 2, the reason on stderr), and one it asks
 // about waits for the user's yes in the runtime's own prompt (exit 0 with
-// the ask on stdout). It never allows: with nothing to say it says
-// nothing.
+// the ask on stdout). It allows one thing only, and only while the user
+// has trust on: an answer to a member's routine question (guardAllows).
+// With nothing to say it says nothing.
 //
 // In both, it refuses typing into tmux windows (any tmux command outside a
 // read-only list) and osascript keystrokes. In a member (CADREI_MEMBER is
@@ -67,6 +69,12 @@ func runHookGuard(e *env) int {
 		return guardRefuses(e, typingRefused)
 	case guardLine(keystrokeRule{}, call.Command, 0):
 		return guardRefuses(e, keystrokeRefused)
+	case namesTrustFile(call.Command):
+		return guardRefuses(e, trustFileRefused)
+	case guardLine(trustRule, call.Command, 0) && !trustLooks.MatchString(call.Command):
+		// Turning trust on is the user's alone, in their own terminal.
+		// Looking and turning it off go through, as one simple command.
+		return guardRefuses(e, trustOnRefused)
 	}
 	if !guardLine(answerRule, call.Command, 0) {
 		// cadrei with a command the guard can't read (cadrei {answer,7f3}
@@ -93,14 +101,20 @@ func runHookGuard(e *env) int {
 		return guardRefuses(e, rt.Title()+" can't ask the user in this permission mode. Ask them to type ! cadrei answer "+code+" "+choice+" themselves.")
 	}
 	var w *waitingOn
+	var crew *cadreis.Resolved
 	if home := os.Getenv("CADREI_HOME"); home != "" {
 		if r, err := cadreis.Resolve(paths.Real(home), nil); err == nil {
-			w = findWaiting(r, session.Default(), code)
+			crew, w = r, findWaiting(r, session.Default(), code)
 		}
 	}
 	if w == nil {
 		return guardRefuses(e, nothingWaiting(code, plain))
 	}
+	// A stamp an earlier allow left on this code is for a call that's
+	// over or never ran. Whatever the guard says now, refusal, ask or a
+	// new allow, the old one comes off first.
+	clearStamp(rt.BuildDir(crew.Path), w)
+	w.req.Trusted = nil
 	if why := checkChoice(w, code, choice, plain); why != "" {
 		return guardRefuses(e, why)
 	}
@@ -115,8 +129,38 @@ func runHookGuard(e *env) int {
 	if why != "" {
 		return guardRefuses(e, why)
 	}
+	// Every check the ask needs has passed. With trust on, and every
+	// check for trust passed too, the answer goes out with no prompt.
+	// Any miss there asks, as with trust off.
+	if guardAllows(rt, crew, call, w, m[1], choice, screen) {
+		e.stdout.Write(rt.Sessions().Allow(allowReason(w, choice)))
+		return 0
+	}
+	// The user's press answers this one, and the request holds no stamp:
+	// any left by an earlier allow came off above.
 	e.stdout.Write(rt.Sessions().Ask(askReason(w, choice)))
 	return 0
+}
+
+// trustRule is cadrei trust, in any form the guard can see.
+var trustRule = cadreiRule{setOf("trust")}
+
+// trustLooks is cadrei trust that only looks, or turns trust off, as one
+// simple command: cadrei trust, cadrei trust log [--all], cadrei trust
+// off. Off is the safe direction, so the orchestrator may run it when
+// the user asks.
+var trustLooks = regexp.MustCompile(`^\s*(?:cadrei|/[A-Za-z0-9_./-]*/cadrei)[ \t]+trust(?:[ \t]+off|[ \t]+log(?:[ \t]+--all)?)?\s*$`)
+
+// namesTrustFile reports whether a command names one of trust's files.
+// It's a word rule, so it's no boundary: a pattern, a variable or a
+// script a session writes and runs gets past it.
+func namesTrustFile(command string) bool {
+	for _, name := range []string{trust.EntryFile, trust.CountFile, trust.LogFile} {
+		if strings.Contains(command, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // The rules the guard refuses a member's command by, as its record names
@@ -133,6 +177,7 @@ const (
 	ruleMemory  = "memory"
 	ruleHook    = "hook"
 	ruleOpaque  = "unread" // cadrei with a command the guard can't read
+	ruleTrust   = "trust"  // cadrei trust, or a command naming its files
 )
 
 var allowable = setOf(ruleCompact, ruleMemory)
@@ -152,6 +197,10 @@ func memberRule(command string) (rule, why string) {
 		return ruleAnswer, memberAnswerRefused
 	case guardLine(hookRule, command, 0):
 		return ruleHook, hookRefused
+	case guardLine(trustRule, command, 0):
+		return ruleTrust, memberTrustRefused
+	case namesTrustFile(command):
+		return ruleTrust, trustFileRefused
 	case guardLine(opaqueRule{}, command, 0):
 		return ruleOpaque, opaqueRefused
 	case guardLine(compactRule, command, 0):
@@ -301,6 +350,9 @@ const (
 	typingRefused             = "Cadrei sessions can't type into tmux windows. To compact a member, run cadrei compact <team>/<role> [project]."
 	keystrokeRefused          = "Cadrei sessions can't press keys in other apps."
 	memoryRefused             = "Team members can't write into a .memory folder: it holds the orchestrator's memory."
+	memberTrustRefused        = "Team members can't run cadrei trust. Only the user turns it on or off."
+	trustOnRefused            = "Only you can turn this on, in your own terminal: cadrei trust on."
+	trustFileRefused          = "Cadrei sessions can't run a command that names trust.json, trust-count.json or trust.log. Use cadrei trust or cadrei trust log."
 )
 
 // promptModes are the permission modes in which the runtime is known to

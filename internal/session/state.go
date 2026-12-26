@@ -180,7 +180,22 @@ type Request struct {
 	Altered bool `json:"altered,omitempty"`
 	// Answering is when an answer by its code began: its key is pressed
 	// right after, so the tool's end may come before the answer drops it.
-	Answering time.Time `json:"answering,omitempty"`
+	// AnsweringBy is who gave that answer (AnswerByTrust or AnswerByUser).
+	Answering   time.Time `json:"answering,omitempty"`
+	AnsweringBy string    `json:"answering_by,omitempty"`
+	// For a question the hook recorded: its header, each option's
+	// description (one for each of Options), the member's permission mode
+	// when it asked, and whether cadrei holds it whole and knows every
+	// part of it (runtime.Request.Exact).
+	Header       string   `json:"header,omitempty"`
+	Descriptions []string `json:"descriptions,omitempty"`
+	Mode         string   `json:"mode,omitempty"`
+	Exact        bool     `json:"exact,omitempty"`
+	// Trusted is the guard's stamp on an answer it allowed with no prompt,
+	// while the user has trust on: the choice it allowed, and when. The
+	// answer uses it up, and an ask for the same code clears it. It only
+	// says who answered: the answer runs every check again itself.
+	Trusted *Stamp `json:"trusted,omitempty"`
 	// full is Summary whole, when the hook had to cut it: ChangeState
 	// keeps it in its own file (FullPath), out of the state file every
 	// hook reads.
@@ -194,6 +209,28 @@ type Part struct {
 	Options  []string `json:"options"`
 	Multi    bool     `json:"multi,omitempty"` // it takes one or more picks
 }
+
+// Stamp is the guard's note on a request that it allowed one answer to it
+// with no prompt.
+type Stamp struct {
+	Choice string    `json:"choice"`
+	At     time.Time `json:"at"`
+}
+
+// StampFor is how long a stamp counts: the answer the guard allowed runs
+// right after it.
+const StampFor = 10 * time.Second
+
+// Fresh reports whether s is a stamp that still counts at now.
+func (s *Stamp) Fresh(now time.Time) bool {
+	return s != nil && !s.At.IsZero() && !now.Before(s.At) && now.Sub(s.At) < StampFor
+}
+
+// Who gave an answer by code, for the prompt log.
+const (
+	AnswerByTrust = "trust"
+	AnswerByUser  = "user"
+)
 
 // answeringFor is how long an answer by code's mark counts: the answer
 // takes seconds, and a mark left by one that died must not count later.
@@ -397,7 +434,7 @@ func Apply(prev *State, ev runtime.StateEvent, now time.Time) *State {
 			next.addCall(Call{ID: ev.ToolID, Tool: ev.Tool, Key: ev.InputKey})
 		}
 		if ev.Question && ev.Request != nil && (ev.ToolID == "" || next.requestOf(ev.ToolID) == nil) {
-			next.add(record(ForQuestion, ev.Request, ev.ToolID, FromHook))
+			next.add(record(ForQuestion, ev.Request, ev.ToolID, FromHook, ev.Mode))
 		}
 		settle()
 	case runtime.EvToolDone:
@@ -416,7 +453,7 @@ func Apply(prev *State, ev runtime.StateEvent, now time.Time) *State {
 			// Recorded at its call's start already: the same request,
 			// with the same code.
 		default:
-			r := record(kind, ev.Request, call, FromHook)
+			r := record(kind, ev.Request, call, FromHook, ev.Mode)
 			if call == "" {
 				// With no call to go by, a new prompt takes the place of
 				// any other that names none: two such at once is rare, and
@@ -433,7 +470,7 @@ func Apply(prev *State, ev runtime.StateEvent, now time.Time) *State {
 		if len(next.Live()) > 0 || ev.Request == nil {
 			return unchanged(prev)
 		}
-		next.add(record(ForPrompt, ev.Request, next.loneCall(), FromScreen))
+		next.add(record(ForPrompt, ev.Request, next.loneCall(), FromScreen, ""))
 		become(Waiting)
 	case runtime.EvStop:
 		if prev != nil && prev.State == Working && !prev.PromptAt.IsZero() && now.Sub(prev.PromptAt) < queued {
@@ -449,7 +486,7 @@ func Apply(prev *State, ev runtime.StateEvent, now time.Time) *State {
 	case runtime.EvDenied:
 		// The call won't run, and its record stays for the user.
 		if ev.Request != nil {
-			r := record(ForDenied, ev.Request, "", FromHook)
+			r := record(ForDenied, ev.Request, "", FromHook, "")
 			r.At, r.Reason, r.Dir = now, ev.Reason, ev.Dir
 			next.hold(r)
 		}
@@ -489,9 +526,12 @@ func unchanged(prev *State) *State {
 }
 
 // record is a new request from what the runtime (or the screen) said.
-func record(kind string, r *runtime.Request, call, source string) *Request {
+func record(kind string, r *runtime.Request, call, source, mode string) *Request {
 	req := &Request{Kind: kind, Tool: r.Tool, Summary: r.Summary, Question: r.Question,
 		Options: slices.Clone(r.Options), Multi: r.Multi, Call: call, Source: source, full: r.Full, Altered: r.Altered}
+	if kind == ForQuestion && source == FromHook {
+		req.Header, req.Descriptions, req.Exact, req.Mode = r.Header, slices.Clone(r.Descriptions), r.Exact, mode
+	}
 	for _, p := range r.Parts {
 		req.Parts = append(req.Parts, Part{Question: p.Question, Options: slices.Clone(p.Options), Multi: p.Multi})
 	}

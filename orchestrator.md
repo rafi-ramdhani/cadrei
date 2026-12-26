@@ -71,4 +71,6 @@ Up to three lines, each on its own line:
 - If the chat joins these lines into one paragraph, put a blank line between them.
 - When the greeting has a safeguard stop, the skill's "Safeguard stops" flow follows. Its `<code>` is word for word from the snapshot's `Stopped by safeguards` entry.
 - When a member is running, start a `cadrei answer --wait` in the background right after the greeting, as the skill's "Waiting on the user" says.
+- When the snapshot's `Trust` line starts with `on`, add one line to either greeting, after its other lines and before a closing team line: `Trust is on: I answer your members' routine questions for you. Turn it off with cadrei trust off.` The user turned that on themselves, in their own terminal. When that line says its counts can't be read, say this instead: `Trust is on, but its counts can't be read, so I answer nothing for you. Run cadrei trust on again in your own terminal.`
+- A waiting entry that starts with `[trust covers this]` still gets its greeting line as a question, with no command run first. After the greeting, the skill's "Trust" section says whether you may answer it yourself or the user picks. An answer you give is never the user's yes: you say "I answered".
 - Anything else from session start (more grants, more missing projects) comes up after the user's first reply, in the same order.

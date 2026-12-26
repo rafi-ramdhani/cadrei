@@ -322,6 +322,9 @@ type StateEvent struct {
 	// own words (one printable line, RequestText), and the folder the
 	// member ran it in.
 	Reason, Dir string
+	// Mode is the session's permission mode as the hook's input names it
+	// (one plain word, TraceWord), or "" when it doesn't say.
+	Mode string
 }
 
 // Request is what a member asks the user: a tool it wants to run, or a
@@ -343,6 +346,15 @@ type Request struct {
 	// Parts are each of its questions, when it holds more than one, or
 	// takes more than one pick (Question and Options are the first's).
 	Parts []Part
+	// For a question: its header, as the member wrote it, and each
+	// option's description, one for each of Options ("" for none).
+	Header       string
+	Descriptions []string
+	// Exact: a question cadrei holds whole and knows every part of. Its
+	// input held one question with one pick and only the fields cadrei
+	// knows, none twice, and no text of it was cut or changed when cadrei
+	// made it one printable line (ExactText). Any doubt leaves it false.
+	Exact bool
 }
 
 // Part is one question of a request that holds several, or takes more
@@ -433,6 +445,42 @@ func RequestText(text string, limit int) string {
 	return b.String()
 }
 
+// ExactText reports whether text is shown exactly as it is, at most limit
+// characters long: RequestText changes nothing in it and cuts nothing. A
+// line break, a tab, a control or invisible character, and any space that
+// isn't the plain one (a no-break space reads as one and isn't) each make
+// it not exact.
+//
+// So do the characters that draw as nothing, or change how the one before
+// them draws, without being a control or a format character: a variation
+// selector, the combining grapheme joiner, a blank Hangul filler, the
+// Braille blank, and more than two combining marks in a row (two is what
+// writing systems that stack marks use).
+func ExactText(text string, limit int) bool {
+	marks := 0
+	odd := strings.ContainsFunc(text, func(r rune) bool {
+		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
+			marks++
+		} else {
+			marks = 0
+		}
+		return marks > 2 || r != ' ' && (unicode.IsSpace(r) || unicode.Is(unicode.Zs, r)) || unseen(r)
+	})
+	return RequestText(text, limit) == text && !Altered(text) && !odd && !strings.ContainsAny(text, "\n\r⏎")
+}
+
+// unseen reports whether r draws as nothing, or only changes how the
+// character before it draws, though it's no control or format character.
+func unseen(r rune) bool {
+	switch {
+	case r >= 0xFE00 && r <= 0xFE0F, r >= 0xE0100 && r <= 0xE01EF, r >= 0x180B && r <= 0x180F: // variation selectors
+		return true
+	case r == 0x034F, r == 0x115F, r == 0x1160, r == 0x3164, r == 0xFFA0, r == 0x2800, r == 0x17B4, r == 0x17B5:
+		return true
+	}
+	return false
+}
+
 // State event names.
 const (
 	EvPrompt       = "prompt"        // a prompt arrived: working
@@ -499,6 +547,17 @@ type SessionOps interface {
 	// Ask is the guard's answer that has the runtime ask the user before
 	// the call runs, with why as cadrei's text in its prompt.
 	Ask(why string) []byte
+	// Allow is the guard's answer that lets the call run with no prompt,
+	// with why as cadrei's text. The guard gives it for one thing only: an
+	// answer to a routine question, while the user has trust on.
+	Allow(why string) []byte
+	// AllowKnown reports whether the session that wrote transcript runs a
+	// version of the runtime whose hook allow is known to skip the prompt
+	// and nothing else. A version it can't learn is not known.
+	AllowKnown(transcript string) bool
+	// OwnTranscript is the transcript of the session this process runs
+	// under, started in dir, or "" when it can't tell.
+	OwnTranscript(dir string) string
 	// SessionSettings reads a process's command line: whether it's one of
 	// the runtime's sessions, and the settings file it was started with,
 	// or "".
@@ -527,6 +586,13 @@ type ShellCall struct {
 	// Dir is the folder the session runs it in, or "" when the input
 	// doesn't say.
 	Dir string
+	// Transcript is the session's transcript, as the input names it, or
+	// "".
+	Transcript string
+	// Subagent: the call isn't the session's main conversation's own. A
+	// subagent made it, or the input marks who made it in a way the
+	// runtime's reader doesn't know. The guard never allows such a call.
+	Subagent bool
 }
 
 // Sent is a message the orchestrator sent, as its notify hook reads it.

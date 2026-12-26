@@ -17,6 +17,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/sys/unix"
+
+	"github.com/rafi-ramdhani/cadrei/internal/jsonx"
 	"github.com/rafi-ramdhani/cadrei/internal/paths"
 	"github.com/rafi-ramdhani/cadrei/internal/runtime"
 )
@@ -60,12 +63,13 @@ func (sessions) StateEvent(input io.Reader) runtime.StateEvent {
 		Type       string          `json:"notification_type"`
 		Reason     string          `json:"reason"`
 		Dir        string          `json:"cwd"`
+		Mode       string          `json:"permission_mode"`
 	}
 	if json.NewDecoder(io.LimitReader(input, 1<<20)).Decode(&in) != nil {
 		return runtime.StateEvent{}
 	}
 	ev := runtime.StateEvent{Session: in.Session, Transcript: in.Transcript, Hook: runtime.TraceWord(in.Event),
-		Tool: callWord(in.Tool), ToolID: callWord(in.ToolID), Notice: runtime.TraceWord(in.Type)}
+		Tool: callWord(in.Tool), ToolID: callWord(in.ToolID), Notice: runtime.TraceWord(in.Type), Mode: runtime.TraceWord(in.Mode)}
 	if !uuidRule.MatchString(ev.Session) {
 		ev.Session = ""
 	}
@@ -136,8 +140,10 @@ func request(tool string, input json.RawMessage) *runtime.Request {
 		var in struct {
 			Questions []struct {
 				Question string `json:"question"`
+				Header   string `json:"header"`
 				Options  []struct {
-					Label string `json:"label"`
+					Label       string `json:"label"`
+					Description string `json:"description"`
 				} `json:"options"`
 				MultiSelect bool `json:"multiSelect"`
 			} `json:"questions"`
@@ -157,15 +163,20 @@ func request(tool string, input json.RawMessage) *runtime.Request {
 					break
 				}
 				p.Options = append(p.Options, runtime.RequestText(o.Label, runtime.OptionLimit))
+				if n == 0 {
+					r.Descriptions = append(r.Descriptions, runtime.RequestText(o.Description, runtime.SummaryLimit))
+				}
 			}
 			r.Multi = r.Multi || len(q.Options) == 0 || len(q.Options) > runtime.MaxOptions
 			r.Parts = append(r.Parts, p)
 		}
 		r.Question, r.Options = r.Parts[0].Question, r.Parts[0].Options
+		r.Header = runtime.RequestText(in.Questions[0].Header, runtime.OptionLimit)
 		// One question with one pick is the question itself.
 		if len(r.Parts) == 1 && !r.Parts[0].Multi {
 			r.Parts = nil
 		}
+		r.Exact = !r.Multi && r.Parts == nil && exactQuestion(input)
 		return r
 	}
 	var in map[string]json.RawMessage
@@ -202,6 +213,85 @@ func request(tool string, input json.RawMessage) *runtime.Request {
 		r.Full = runtime.RequestText(summary, runtime.FullLimit)
 	}
 	return r
+}
+
+// The fields of AskUserQuestion's input that cadrei knows, at each level.
+// A question with any other is one cadrei doesn't hold whole: a preview
+// today, anything a later Claude Code adds. The tool's own definition has
+// more top-level fields (answers, annotations, metadata). None is let in
+// until a real hook input shows it there: with one, the question only
+// isn't exact, and the user is asked as before.
+var (
+	askFields      = setOf("questions")
+	questionFields = setOf("question", "header", "options", "multiSelect")
+	optionFields   = setOf("label", "description")
+)
+
+func setOf(keys ...string) map[string]bool {
+	m := map[string]bool{}
+	for _, k := range keys {
+		m[k] = true
+	}
+	return m
+}
+
+// exactQuestion reports whether AskUserQuestion's input is one question
+// with one pick that cadrei knows every part of: only known fields, no key
+// twice, a header, and a question, labels and descriptions that are shown
+// exactly as written (runtime.ExactText: nothing cut, no line break, tab,
+// control or invisible character).
+func exactQuestion(input json.RawMessage) bool {
+	doc, err := jsonx.Parse(input)
+	if err != nil || doc.Kind != jsonx.Object {
+		return false
+	}
+	if _, twice := doc.Duplicate(); twice || !onlyFields(doc, askFields) {
+		return false
+	}
+	qs := doc.Get("questions")
+	if qs == nil || qs.Kind != jsonx.Array || len(qs.Items) != 1 {
+		return false
+	}
+	q := qs.Items[0]
+	if q.Kind != jsonx.Object || !onlyFields(q, questionFields) {
+		return false
+	}
+	if m := q.Get("multiSelect"); m != nil && (m.Kind != jsonx.Scalar || string(m.Raw) != "false") {
+		return false
+	}
+	question, ok := q.Get("question").Text()
+	header, hasHeader := q.Get("header").Text()
+	opts := q.Get("options")
+	if !ok || !hasHeader || question == "" || !runtime.ExactText(question, runtime.SummaryLimit) || !runtime.ExactText(header, runtime.OptionLimit) ||
+		opts == nil || opts.Kind != jsonx.Array || len(opts.Items) == 0 || len(opts.Items) > runtime.MaxOptions {
+		return false
+	}
+	for _, o := range opts.Items {
+		if o.Kind != jsonx.Object || !onlyFields(o, optionFields) {
+			return false
+		}
+		label, ok := o.Get("label").Text()
+		if !ok || label == "" || !runtime.ExactText(label, runtime.OptionLimit) {
+			return false
+		}
+		// A description may be left out, never be anything but text.
+		if d := o.Get("description"); d != nil {
+			if text, ok := d.Text(); !ok || !runtime.ExactText(text, runtime.SummaryLimit) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// onlyFields reports whether every key of object v is one of fields.
+func onlyFields(v *jsonx.Value, fields map[string]bool) bool {
+	for _, m := range v.Members {
+		if !fields[m.Key] {
+			return false
+		}
+	}
+	return true
 }
 
 // TranscriptFile is where Claude Code keeps the conversation for dir.
@@ -260,10 +350,11 @@ func (sessions) ShellCall(input io.Reader) (runtime.ShellCall, error) {
 		return runtime.ShellCall{}, errors.New("the tool call is too long to check")
 	}
 	var in struct {
-		Tool  *string `json:"tool_name"`
-		Mode  string  `json:"permission_mode"`
-		Dir   string  `json:"cwd"`
-		Input struct {
+		Tool       *string `json:"tool_name"`
+		Mode       string  `json:"permission_mode"`
+		Dir        string  `json:"cwd"`
+		Transcript string  `json:"transcript_path"`
+		Input      struct {
 			Command *string `json:"command"`
 		} `json:"tool_input"`
 	}
@@ -282,7 +373,116 @@ func (sessions) ShellCall(input io.Reader) (runtime.ShellCall, error) {
 	if filepath.IsAbs(in.Dir) {
 		dir = in.Dir
 	}
-	return runtime.ShellCall{Command: *in.Input.Command, Shell: true, Mode: in.Mode, Dir: dir}, nil
+	transcript := ""
+	if filepath.IsAbs(in.Transcript) {
+		transcript = in.Transcript
+	}
+	return runtime.ShellCall{Command: *in.Input.Command, Shell: true, Mode: in.Mode, Dir: dir, Transcript: transcript, Subagent: notMain(raw)}, nil
+}
+
+// agentFields are the fields of a hook's input that say a subagent made
+// the call: Claude Code leaves them out for the main conversation's own.
+var agentFields = []string{"agent_id", "agent_type"}
+
+// notMain reports whether a hook's input says its call isn't the main
+// conversation's own. One of agentFields that is there and holds anything
+// but null or an empty string says so, whatever its shape, and so does a
+// field given twice: in doubt, it's a subagent's.
+func notMain(raw []byte) bool {
+	doc, err := jsonx.Parse(raw)
+	if err != nil || doc.Kind != jsonx.Object {
+		return true
+	}
+	for _, f := range agentFields {
+		if doc.Count(f) > 1 {
+			return true
+		}
+		v := doc.Get(f)
+		if v == nil || v.Kind == jsonx.Scalar && string(v.Raw) == "null" {
+			continue
+		}
+		if s, ok := v.Text(); !ok || s != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// Allow: a PreToolUse answer that lets the call run with no prompt, with
+// why as the reason. Checked on Claude Code 2.1.358: from a settings file's
+// hook it skips the prompt in default, acceptEdits and auto mode, and in
+// auto mode the classifier too. A deny or ask rule of the user's still
+// wins over it.
+func (sessions) Allow(why string) []byte { return decision("allow", why) }
+
+// allowSince is the first Claude Code version a hook's allow was checked
+// on. On 2.1.316, auto mode sent a hook's allow to its classifier anyway,
+// so an older version isn't known to behave.
+var allowSince = [3]int{2, 1, 358}
+
+// versionRule is a Claude Code version: three numbers.
+var versionRule = regexp.MustCompile(`^([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,6})$`)
+
+// AllowKnown: the running session's own version, read from the transcript
+// it writes (each line it writes names the version that wrote it), is
+// allowSince or later. The installed Claude Code isn't asked: an open
+// session can be older. A transcript that isn't one of Claude Code's own
+// files, or names no version in its last lines, is not known.
+func (sessions) AllowKnown(transcript string) bool {
+	m := versionRule.FindStringSubmatch(transcriptVersion(transcript))
+	if m == nil {
+		return false
+	}
+	for i, want := range allowSince {
+		got, _ := strconv.Atoi(m[i+1])
+		if got != want {
+			return got > want
+		}
+	}
+	return true
+}
+
+// transcriptVersion is the version the last line of transcript that names
+// one was written by, or "". It only reads: the end of one regular file
+// inside Claude Code's own projects folder.
+func transcriptVersion(transcript string) string {
+	root := paths.Real(filepath.Join(ConfigDir(), "projects"))
+	if !filepath.IsAbs(transcript) || !paths.Within(paths.Real(transcript), root) {
+		return ""
+	}
+	f, err := os.OpenFile(transcript, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return ""
+	}
+	from := max(0, st.Size()-tailSize)
+	raw := make([]byte, st.Size()-from)
+	if _, err := io.ReadFull(io.NewSectionReader(f, from, st.Size()-from), raw); err != nil {
+		return ""
+	}
+	lines := bytes.Split(raw, []byte("\n"))
+	if from > 0 {
+		lines = lines[1:] // the first is cut
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		var l struct {
+			Version string `json:"version"`
+		}
+		if len(lines[i]) > 0 && json.Unmarshal(lines[i], &l) == nil && l.Version != "" {
+			return l.Version
+		}
+	}
+	return ""
+}
+
+// OwnTranscript: Claude Code names its session to what it runs, in
+// CLAUDE_CODE_SESSION_ID.
+func (s sessions) OwnTranscript(dir string) string {
+	return s.TranscriptFile(os.Getenv("CLAUDE_CODE_SESSION_ID"), dir)
 }
 
 // SessionSettings: a Claude Code process runs claude (a native build, or
@@ -317,7 +517,11 @@ func (sessions) InSession() bool {
 
 // Ask: a PreToolUse answer that has Claude Code ask the user, with why as
 // the reason its prompt shows. It never allows: the user's Yes does.
-func (sessions) Ask(why string) []byte {
+func (sessions) Ask(why string) []byte { return decision("ask", why) }
+
+// decision is a PreToolUse hook's answer: what Claude Code should do with
+// the call, and why.
+func decision(what, why string) []byte {
 	type specific struct {
 		HookEventName            string `json:"hookEventName"`
 		PermissionDecision       string `json:"permissionDecision"`
@@ -325,7 +529,7 @@ func (sessions) Ask(why string) []byte {
 	}
 	b, _ := json.Marshal(struct {
 		HookSpecificOutput specific `json:"hookSpecificOutput"`
-	}{specific{"PreToolUse", "ask", why}})
+	}{specific{"PreToolUse", what, why}})
 	return append(b, '\n')
 }
 

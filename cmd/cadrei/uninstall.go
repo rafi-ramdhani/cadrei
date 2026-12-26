@@ -13,6 +13,7 @@ import (
 	"github.com/rafi-ramdhani/cadrei/internal/orchestrator"
 	"github.com/rafi-ramdhani/cadrei/internal/paths"
 	"github.com/rafi-ramdhani/cadrei/internal/runtime"
+	"github.com/rafi-ramdhani/cadrei/internal/trust"
 )
 
 // runUninstall is cadrei uninstall: it removes what this cadrei made outside
@@ -136,6 +137,11 @@ func runUninstall(e *env) int {
 		return td.refuseUnlisted(e)
 	}
 	if dry || steps == 0 {
+		// With nothing else to remove, trust still goes: a config folder
+		// that is a link stays, and its files with it.
+		if !dry {
+			trust.Forget()
+		}
 		if then := prog.then(bin); then != "" {
 			e.show("", then)
 		}
@@ -168,6 +174,10 @@ func runUninstall(e *env) int {
 		e.warn("", line)
 		code = 2
 	}
+	// Trust goes with every uninstall, on purpose: a linked config folder
+	// stays where it is, and nothing that comes back later may bring a
+	// standing approval with it.
+	trust.Forget()
 	var removed []string
 	for _, d := range folders {
 		what := unbroken(display(d))

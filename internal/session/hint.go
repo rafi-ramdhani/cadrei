@@ -54,6 +54,10 @@ func (t Tmux) StartServer() { t.run("start-server") }
 // requests wait on the user ("0" for none), for its status bar's badge.
 const WaitingOption = "@cadrei_waiting"
 
+// TrustOption is the orchestrator session's option that says the user has
+// trust on ("1", or "0"): its status bar then shows "trust on".
+const TrustOption = "@cadrei_trust"
+
 // Badged is opts, the orchestrator session's look, with a badge first on
 // the right of its status bar while anything waits on the user: "! 2
 // waiting", on the clay block (bold only, plain). tmux's conditional picks
@@ -64,6 +68,8 @@ func Badged(opts []Option, plain bool) []Option {
 	if plain {
 		badge = "#{?" + WaitingOption + ",#[bold]! #{" + WaitingOption + "} waiting#[nobold] · ,}"
 	}
+	// While the user has trust on, the bar says so, with no count.
+	badge += "#{?" + TrustOption + ",trust on · ,}"
 	out := make([]Option, len(opts))
 	copy(out, opts)
 	for i := range out {
