@@ -662,7 +662,7 @@ func TestTurningItOnSaysWhatItWontDo(t *testing.T) {
 	left := "Your orchestrator reads these questions in your place, and you see its answers afterwards, in the log."
 	// The risk the user takes on for a member in auto mode, said before
 	// the typed word.
-	risk := "For a member in auto mode there's one more risk. If a misled member asks a routine question and your orchestrator answers yes, that yes may help one action through that the member's auto mode would have stopped. You'd see it in the log afterwards, not before."
+	risk := "For a member in auto mode there's one more risk. If a misled member asks a routine question and your orchestrator answers yes, each such yes may help one action through that the member's auto mode would have stopped. Those are the serious ones: a push over a branch, a merge that deploys, a downloaded script run, files sent out. You'd see it in the log afterwards, and a log can't undo it."
 	none := "so nothing is covered for them: trust covers a member in default, accept-edits or auto mode only."
 	conf, _ := os.ReadFile(c + "/cadrei.conf")
 	for _, mode := range []string{"", "auto"} {

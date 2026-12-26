@@ -228,7 +228,7 @@ func runTrustOn(e *env) int {
 	e.say("")
 	e.screen("A routine answer is a go-ahead for that one step. It's never your own yes.")
 	e.screen("Your orchestrator reads these questions in your place, and you see its answers afterwards, in the log. A member that was misled can mark a question routine that isn't.")
-	e.screen("For a member in auto mode there's one more risk. If a misled member asks a routine question and your orchestrator answers yes, that yes may help one action through that the member's auto mode would have stopped. You'd see it in the log afterwards, not before.")
+	e.screen("For a member in auto mode there's one more risk. If a misled member asks a routine question and your orchestrator answers yes, each such yes may help one action through that the member's auto mode would have stopped. Those are the serious ones: a push over a branch, a merge that deploys, a downloaded script run, files sent out. You'd see it in the log afterwards, and a log can't undo it.")
 	if note := modeNote(e.mode(e.conf(r))); note != "" {
 		e.say("")
 		e.note("  ", markWarn, note)
